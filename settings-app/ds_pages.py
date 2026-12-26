@@ -1,0 +1,958 @@
+"""Pages for the settings island (declarative: rows read current values and apply changes through backend)."""
+import os
+import re
+import threading
+import time
+from pathlib import Path
+
+import backend as B
+import ds_sys_pages as SP
+from gi.repository import GLib
+from ds_map import BarMap, WinMap
+from ds_ui import AppRow, BarCards, Button, Cards, Choice, Group, Health, Info, Item, Page, Section, Seg, Step, StyleCards, Swatches, Switch, Text
+
+NOTION = Path.home() / '.local/state/notion-now/preferences.json'
+WALL_DIR = Path.home() / 'Pictures/wall'
+IMG_EXT = {'.jpg', '.jpeg', '.png', '.webp'}
+
+
+def P(plugin):
+    return (lambda k, d=None: B.plugin_get(plugin, k, d)), (lambda k, v: B.plugin_set(plugin, k, v))
+
+
+def C(path, default=None):
+    """(get, set) of one value in settings.json."""
+    return (lambda: B.ncfg_get(path, default)), (lambda v: B.ncfg_set(path, v))
+
+
+def percent(path, default):
+    return (lambda: round(float(B.ncfg_get(path, default)) * 100)), (lambda v: B.ncfg_set(path, round(v / 100, 2)))
+
+
+def face(*names):
+    """For Row.when(): is the bar in one of these looks?"""
+    return lambda: B.ncfg_get('bar.default.face', 'capsules') in names
+
+
+def styled(*names):
+    return lambda: B.json_get(STYLE_FILE, 'style', 'black') in names
+
+
+def page_notifications(app):
+    get, set_ = P('local/notifd-bell')
+    return Page('通知',
+        Section('样式', '新通知和历史通知的外观与出场方式'),
+        Group(Seg('通知样式', '切换立即生效', [('card', '深色卡片'), ('frost', '亮色磨砂'), ('island', '灵动岛'), ('capsule', '栏内胶囊'), ('bell', '铃铛摇出')],
+                  lambda: get('style', 'card'), lambda v: set_('style', v), 'card')),
+        Section('声音', '低优先级通知不响；免打扰时只有紧急通知会响'),
+        Group(Switch('通知提示音', None, lambda: get('sound', True), lambda v: set_('sound', v), True),
+              *SP.sound_rows(('notify', 'urgent')),
+              Seg('系统音效', '普通通知选“系统音效”时用哪一个', [('message', '轻快'), ('message2', '柔和'), ('bell', '铃声'), ('complete', '完成'), ('attention', '提醒')],
+                  lambda: get('sound_effect', 'message'), lambda v: set_('sound_effect', v), 'message')))
+
+
+def page_clock(app):
+    get, set_ = P('local/clock-island')
+    return Page('时钟',
+        Group(Switch('显示秒', '点开的日历里始终显示秒', lambda: get('show_seconds', False), lambda v: set_('show_seconds', v))).when(face('capsules')),
+        Section('番茄钟', '点开时钟就能用'),
+        Group(Step('专注时长', None, 1, 180, lambda: get('pomo_focus', 25), lambda v: set_('pomo_focus', v), 25, suffix=' 分钟'),
+              Step('短休息', None, 1, 60, lambda: get('pomo_short', 5), lambda v: set_('pomo_short', v), 5, suffix=' 分钟'),
+              Step('长休息', None, 1, 90, lambda: get('pomo_long', 15), lambda v: set_('pomo_long', v), 15, suffix=' 分钟'),
+              Switch('阶段结束后自动开始下一阶段', None, lambda: get('pomo_auto', True), lambda v: set_('pomo_auto', v), True)))
+
+
+def page_notion(app):
+    def get(k, d=None):
+        return B.json_get(NOTION, k, d)
+
+    def set_(k, v):
+        return B.json_set(NOTION, k, v)
+    token = Path.home() / '.config/notion-now/plan_token'
+    cache = Path.home() / '.local/state/notion-now/events.json'
+
+    def status():
+        d = B.json_get(cache, 'sources', {}) or {}
+        src = d.get('plan') or {}
+        if not token.exists():
+            return '尚未连接：在下面填入令牌'
+        if not src:
+            return '还没有同步过'
+        age = int(time.time() - float(src.get('updated') or 0))
+        ago = '刚刚' if age < 90 else '%d 分钟前' % (age // 60)
+        return ('已连接，%s同步' % ago) if src.get('ok') else ('同步失败：%s' % src.get('message', ''))
+
+    def save_token(v):
+        v = (v or '').strip()
+        if not v:
+            return None
+        token.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(token, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(v)
+        B.run(['systemctl', '--user', 'start', 'archipel-agenda-sync.service'])
+        return '令牌已保存，正在同步'
+
+    return Page('日程',
+        Section('规划系统', '日程岛读取你的规划系统，并能在岛里新增、修改、完成和删除'),
+        Group(Info(status, 40),
+              Text('访问令牌', '只保存在本机，权限 600；留空不会改动', lambda: '', save_token, secret=True),
+              Button('立即同步', '每两分钟也会自动同步', '同步', lambda: (B.run(['systemctl', '--user', 'start', 'archipel-agenda-sync.service']), '正在同步')[1])),
+        Section('栏上胶囊', '日程胶囊如何显示当前活动').when(face('capsules')),
+        Group(Seg('活动如何显示', None, [('pinned', '主日程'), ('parallel', '同时显示'), ('rotate', '自动轮播')],
+                  lambda: get('display_mode', 'pinned'), lambda v: set_('display_mode', v), 'pinned'),
+              Step('同时显示数量', '仅"同时显示"模式', 1, 5, lambda: get('max_visible', 2), lambda v: set_('max_visible', v), 2, suffix=' 项'),
+              Step('轮播间隔', '仅"自动轮播"模式', 2, 15, lambda: get('rotate_seconds', 5), lambda v: set_('rotate_seconds', v), 5, suffix=' 秒'),
+              Step('标题最多显示', None, 8, 28, lambda: get('title_limit', 18), lambda v: set_('title_limit', v), 18, suffix=' 字'),
+              Switch('主题强调色', None, lambda: get('accent_color', False), lambda v: set_('accent_color', v)),
+              Switch('活动进度条', None, lambda: get('show_progress', True), lambda v: set_('show_progress', v), True)).when(face('capsules')),
+        Section('提醒'),
+        Group(Switch('开始前弹出提醒横幅', '日程快开始时，灵动岛自动弹出', lambda: get('island_remind', True), lambda v: set_('island_remind', v), True),
+              Step('提前多久', None, 1, 30, lambda: get('island_lead', 5), lambda v: set_('island_lead', v), 5, suffix=' 分钟'),
+              Switch('临近结束变色', '剩余时间不足时进度条变橙色', lambda: get('end_warning', True), lambda v: set_('end_warning', v), True),
+              Step('结束前多久变色', None, 1, 30, lambda: get('end_warning_minutes', 5), lambda v: set_('end_warning_minutes', v), 5, suffix=' 分钟')))
+
+
+def page_hub(app):
+    get, set_ = P('local/cyber-ruler')
+    themes = [('classic', '经典赛博'), ('aviation', '飞行仪表'), ('aviation_spring', '飞行·弹性'), ('glass', '玻璃轨道'), ('pill', '药丸胶囊'),
+              ('merged', '合并刻度'), ('stars', '星星'), ('pearls', '珍珠'), ('mercury', '水银'), ('barrel', '桶形'), ('neon', '霓虹'),
+              ('islands', '窗口群岛'), ('filmstrip', '桌面底片')]
+    return Page('中间刻度尺',
+        Section('事件提示', '原版赛博刻度尺的新功能：开启后，这些变化会让刻度尺变形成一个黑色胶囊提示').when(face('capsules')),
+        Group(Switch('事件提示', '麦克风、Wi-Fi、蓝牙、勿扰、大小写与数字锁定、电源模式、切歌', lambda: get('events', False), lambda v: set_('events', v), False),
+              Switch('输入法切换提示', '切换中英 / 键盘布局时，在胶囊里弹出当前输入法', lambda: get('event_ime', True), lambda v: set_('event_ime', v), True)).when(face('capsules')),
+        Group(Switch('单击展开面板', '仅「合并刻度」主题：点当前窗口胶囊，展开所有工作区与窗口的总览，可点击跳转，底部有浮动、全屏、移动、关闭', lambda: get('panel', False), lambda v: set_('panel', v), False)).when(face('capsules')),
+        Section('外观', '栏中间的 niri 工作区与窗口刻度尺').when(face('capsules')),
+        Group(Switch('黑色灵动岛模式', '仅「合并刻度」主题：打开则当前窗口胶囊平时就是黑色；关闭保持白色胶囊。事件提示都会从胶囊里长出黑岛', lambda: get('island', False), lambda v: set_('island', v), False)).when(face('capsules')),
+        Group(Choice('主题', None, themes, lambda: get('theme', 'classic'), lambda v: set_('theme', v), 'classic'),
+              Step('宽度', None, 180, 520, lambda: get('width', 300), lambda v: set_('width', v), 300, step=20, suffix=' px'),
+              Switch('显示窗口刻度', '关闭则只显示工作区', lambda: get('show_windows', True), lambda v: set_('show_windows', v), True),
+              Switch('切换扫光动画', None, lambda: get('animate', True), lambda v: set_('animate', v), True)).when(face('capsules')),
+        Group(Switch('事件提示', '麦克风、Wi-Fi、蓝牙、勿扰、大小写锁定这些变化时，在中间说一句', lambda: get('events', False), lambda v: set_('events', v), False)).when(face('words', 'stickers')))
+
+
+def page_wallpaper(app):
+    # thumbnails load only when scrolled into view, so the whole folder can be listed
+    files = sorted([p for p in WALL_DIR.rglob('*') if p.suffix.lower() in IMG_EXT])[:1000] if WALL_DIR.exists() else []
+    state = {'cur': B.wall_get()}
+    thumbs = {}
+
+    def getter(path):
+        def g():
+            if path not in thumbs:
+                thumbs[path] = None
+                app.load_thumb(path, thumbs)
+            return thumbs[path]
+        return g
+
+    def pick(key):
+        def work():
+            B.wall_set(key)
+            state['cur'] = key
+            app.request_draw()
+        threading.Thread(target=work, daemon=True).start()
+        state['cur'] = key
+        app.toast('壁纸已更换')
+
+    def nav(cmd):
+        def go():
+            def work():
+                state['cur'] = B.wall_step(cmd) or state['cur']
+                app.request_draw()
+            threading.Thread(target=work, daemon=True).start()
+        return go
+    cards = Cards([(str(p), p.name, getter(str(p))) for p in files], 3, pick, lambda: state['cur'])
+    return Page('壁纸',
+        Section('当前壁纸', '动态壁纸在播放时看不到这张；停止动态壁纸后显示'),
+        Group(Info(lambda: '当前：' + state['cur'], 44),
+              Button('下一张', None, '切换', nav('next')),
+              Button('上一张', None, '切换', nav('previous')),
+              Button('随机一张', None, '换一张', nav('random'))),
+        Section('图库', '~/Pictures/wall · %d 张' % len(files)),
+        Group(cards, card=False))
+
+
+def page_we(app):
+    items = B.we_list()
+    state = {'cur': B.we_current()}
+    thumbs = {}
+
+    def getter(path):
+        def g():
+            if not path:
+                return None
+            if path not in thumbs:
+                thumbs[path] = None
+                app.load_thumb(path, thumbs)
+            return thumbs[path]
+        return g
+
+    def pick(wid):
+        title = next((it['title'] for it in items if it['id'] == wid), wid)
+        state['cur'] = wid
+        app.toast('正在应用：%s' % title[:18])
+
+        def work():
+            ok = B.we_apply(wid)
+            state['cur'] = B.we_current() if ok else state['cur']
+            GLib.idle_add(app.toast, '已应用' if ok else '应用失败，请看日志')
+        threading.Thread(target=work, daemon=True).start()
+
+    def pref(key):
+        def set_(v):
+            B.we_pref_set(key, v)
+            cur = B.we_current()
+            if cur:
+                B.we_apply(cur)
+            return True
+        return (lambda: B.we_pref(key)), set_
+
+    def stop():
+        def work():
+            B.we_stop()
+            state['cur'] = ''
+            GLib.idle_add(app.toast, '动态壁纸已停止（显示静态壁纸）')
+        threading.Thread(target=work, daemon=True).start()
+
+    g_scale, s_scale = pref('scaling')
+    g_fps, s_fps = pref('fps')
+    g_sil, s_sil = pref('silent')
+    g_vol, s_vol = pref('volume')
+    cards = Cards([(it['id'], '%s · %s' % (it['title'], it['type'] or '?'), getter(it['thumb'])) for it in items], 3, pick,
+                  lambda: state['cur'], labels=True)
+    return Page('动态壁纸',
+        Section('Wallpaper Engine', '点一张就切换；本机 %d 个创意工坊壁纸（eDP-1）' % len(items)),
+        Group(cards, card=False),
+        Section('播放', '修改后会立即重启当前壁纸'),
+        Group(Seg('缩放', None, [('fill', '填充'), ('fit', '适应'), ('stretch', '拉伸'), ('default', '默认')], g_scale, s_scale, 'fill'),
+              Seg('帧率上限', '越低越省电', [(15, '15'), (30, '30'), (60, '60')], g_fps, s_fps, 30),
+              Switch('静音', None, g_sil, s_sil, False),
+              Step('音量', '静音关闭时生效', 0, 100, g_vol, s_vol, 15, step=5, suffix='%'),
+              Button('停止动态壁纸', '回到静态壁纸', '停止', stop)))
+
+
+def N(key):
+    return (lambda: B.niri_get(key)), (lambda v: B.niri_set(key, v))
+
+
+def page_glass(app):
+    apps = Group()
+
+    def app_row(a, name):
+        row = Step(name, a if a != name else None, 30, 100, lambda: B.niri_get('apps').get(a, 100), lambda v: B.niri_app_set(a, v), 100, step=5,
+                   fmt=lambda v: '%d%%' % v if v < 100 else '不透明')
+        return row
+
+    def change(a, value):
+        ok = B.niri_app_set(a, value)
+        GLib.idle_add(fill)
+        GLib.idle_add(app.toast, ('已加上，拉一拉试试' if value is not None else '和其他窗口一样了') if ok else 'niri 不接受，已还原')
+
+    def fill():
+        have = B.niri_get('apps')
+        open_ = B.windows_open()
+        names = dict(open_)
+        apps.rows = [app_row(a, names.get(a, a)) for a in have] + [
+            Choice('加一个应用', '列出现在开着的；看视频、修图的适合设成不透明', lambda: [(a, n) for a, n in B.windows_open() if a not in B.niri_get('apps')],
+                   lambda: None, lambda a: change(a, 100), None, '选择')] + (
+            [Choice('拿掉一个', '不再单独设，和其他窗口一样', [(a, names.get(a, a)) for a in have], lambda: None, lambda a: change(a, None), None, '选择')] if have else [])
+        app.request_draw()
+        return False
+    fill()
+    frosted = lambda: B.niri_get('frost') != 'none'
+    return Page('透明与模糊',
+        Group(WinMap(), card=False),
+        Section('窗口有多透', '100% 是不透明；全屏时永远不透明'),
+        Group(Step('正在用的窗口', None, 30, 100, *N('active'), 100, step=1, suffix='%'),
+              Step('其他窗口', '没在用的淡一点，一眼看出焦点在哪', 30, 100, *N('inactive'), 100, step=1, suffix='%'),
+              Switch('浮动窗口单独设', None, lambda: B.niri_get('float') > 0, lambda on: B.niri_set('float', 95 if on else 0), False),
+              Step('浮动窗口', None, 30, 100, lambda: B.niri_get('float') or 95, lambda v: B.niri_set('float', v), 95, step=1, suffix='%').when(lambda: B.niri_get('float') > 0)),
+        Section('单独设的应用', '这里的优先，不管窗口在不在用'),
+        apps,
+        Section('透出来的地方', '窗口本身不透明时看不出区别'),
+        Group(Seg('后面的画面', '照原来：各应用按 niri 配置里写的来', [('keep', '照原来'), ('all', '都磨砂'), ('none', '都清楚')], *N('frost'), 'keep'),
+              Step('磨砂有多柔', '越高越柔，越耗显卡', 1, 8, *N('passes'), 4).when(frosted),
+              Step('磨砂范围', None, 1, 20, *N('offset'), 5).when(frosted),
+              Step('颗粒', None, 0, 100, *N('noise'), 15, step=5, fmt=lambda v: '%.1f%%' % (v / 10)).when(frosted),
+              Step('鲜艳程度', None, 50, 250, *N('saturation'), 125, step=5, suffix='%').when(frosted)),
+        Group(Info('改动写进 niri/desk-appearance.kdl，niri 检查通过才生效，不通过会自动还原。', 44), card=False))
+
+
+def shades(key, options):
+    now = B.niri_get(key)
+    out = [(k, tuple(int(k[i:i + 2], 16) / 255 for i in (1, 3, 5))) for k in options]
+    if now not in options and re.fullmatch('#[0-9a-f]{6}([0-9a-f]{2})?', now):
+        out.insert(0, (now, tuple(int(now[i:i + 2], 16) / 255 for i in (1, 3, 5))))
+    return out
+
+
+def page_niri(app):
+    edged = lambda: B.niri_get('edge') != 'off'
+    return Page('边框与间距',
+        Group(WinMap(), card=False),
+        Section('间距'),
+        Group(Step('窗口之间', None, 0, 40, *N('gaps'), 10, suffix=' px'),
+              Step('屏幕左右再留', '留出来的地方会露出旁边的窗口', 0, 120, *N('side'), 0, step=4, suffix=' px'),
+              Step('屏幕下面再留', None, 0, 80, *N('updown'), 0, step=2, suffix=' px')),
+        Section('圆角'),
+        Group(Switch('所有窗口用一样的圆角', '关掉时各应用用自己的', *N('radius_on'), False),
+              Step('圆角大小', None, 0, 40, *N('radius'), 12, suffix=' px').when(lambda: B.niri_get('radius_on'))),
+        Section('描边'),
+        Group(Seg('描边', None, [('off', '没有'), ('ring', '只描正在用的'), ('border', '每个都描')], *N('edge'), 'off'),
+              Step('粗细', None, 5, 80, *N('edge_width'), 20, step=5, fmt=lambda v: '%.1f px' % (v / 10)).when(edged),
+              Swatches('正在用的', None, shades('edge_color', ['#3584e4', '#8b5cf6', '#e66aa3', '#e5484d', '#f08c3a', '#2eb67d', '#ffffff']), *N('edge_color'), '#3584e4').when(edged),
+              Swatches('其他的', None, shades('edge_dim', ['#505050', '#1c1c20', '#9a9aa2', '#fafafa']), *N('edge_dim'), '#505050').when(lambda: B.niri_get('edge') == 'border')),
+        Section('阴影'),
+        Group(Switch('窗口阴影', None, *N('shadow'), False),
+              Step('柔和度', None, 0, 100, *N('softness'), 50, step=5, suffix=' px').when(lambda: B.niri_get('shadow')),
+              Step('扩散', None, 0, 30, *N('spread'), 0, suffix=' px').when(lambda: B.niri_get('shadow'))),
+        Section('标题栏'),
+        Group(Switch('让应用去掉自己的标题栏', '应用重新打开后才完全生效，有的应用不听', *N('csd'), False)))
+
+
+def page_columns(app):
+    widths = [('33', '三分之一'), ('50', '一半'), ('67', '三分之二'), ('100', '占满'), ('own', '应用自己定')]
+    now = B.niri_get('width')
+    if now not in dict(widths):
+        widths.append((now, now + '%'))
+
+    def forget():
+        if not B.niri_changed():
+            return app.toast('这里还没有改过')
+        ok = B.niri_forget()
+        for key in ('columns', 'niri'):
+            app.pages.pop(key, None)
+        app.request_draw()
+        app.toast('已回到 niri 配置里写的' if ok else '没能还原')
+    return Page('排列与鼠标',
+        Section('新窗口'),
+        Group(Seg('打开时多宽', '个别应用有自己的规则时，以那条规则为准', widths, *N('width'), '50')),
+        Section('居中'),
+        Group(Seg('把正在用的窗口放到正中', None, [('never', '不'), ('on-overflow', '放不下时'), ('always', '总是')], *N('center'), 'never'),
+              Switch('只有一个窗口时居中', None, *N('single'), False)),
+        Section('鼠标和窗口'),
+        Group(Switch('鼠标移上去就切过去', '不用点', *N('follow'), False),
+              *([Switch('切换窗口时鼠标跟过去', None, *N('warp'), False)] if not B.niri_found()['warp'] else []),
+              Switch('鼠标碰左上角打开总览', None, *N('corner'), True),
+              Switch('再按一次工作区快捷键就回来', '已经在 2 号时再按 2，回到刚才那个', *N('back'), False)),
+        Group(Button('还原', '排列、描边、留白、鼠标回到 niri 配置文件里写的样子；透明、圆角和阴影不动', '还原', forget)))
+
+
+def page_motion(app):
+    def force(title, sub, key):
+        usual = B.WOBBLE_USUAL[key]
+        return Step(title, sub, 0, 200, lambda: B.wobble_all()[key], lambda v: B.wobble_set(key, v), usual, step=10,
+                    fmt=lambda v: '%d%%' % v if v else '关').when(B.wobble_on)
+    return Page('动画与手感',
+        Section('动画'),
+        Group(Seg('动画预设', '立即生效', [(k, B.ANIM_LABELS.get(k, k)) for k in B.niri_presets()] or [('', '（无预设）')],
+                  lambda: B.niri_anim_get(), lambda v: B.niri_anim_set(v), ''),
+              Step('整体速度', '100% 为预设原速，数值越大越慢', 25, 400, *N('slowdown'), 100, step=25, suffix='%')),
+        Section('物理效果', '需要带物理效果的 niri；马上生效，拉到最左就是关'),
+        Group(Switch('物理效果', '关掉就和原来的 niri 一样；再打开时，下面的数值还在', B.wobble_on, B.wobble_switch, True),
+              force('拖动和改大小', '窗口像软布一样跟着手', 'drag'),
+              force('打开和关闭', '新窗口鼓出来，关掉的瘪下去', 'swell'),
+              force('并列和拆开', '窗口并进一列、再分出来时像果冻', 'jelly'),
+              force('上下切工作区', '窗口拉长一下再缩回来', 'stretch'),
+              force('相撞', '互换、撞到头时', 'bump'),
+              force('左右切换', '像一节节车厢，前后依次开动', 'train')))
+
+
+FACES = [('capsules', '胶囊', '每样东西一个圆角小底'), ('words', '只有字', '粗体字和细线图标写在一块底上'),
+         ('stickers', '贴纸', '没有底，每样东西都是会动的贴纸'), ('fused', '连体玻璃', '三块玻璃，选中的地方是蓝色')]
+
+
+def fonts():
+    rc, out, _ = B.run(['fc-list', ':lang=zh-cn', 'family'])
+    known = {'Source Han Sans CN': '思源黑体', 'Noto Sans SC': None, 'Noto Sans CJK SC': None, 'Noto Serif CJK SC': '思源宋体', 'Noto Serif SC': None, 'KaiTi': '楷体', 'FangSong': '仿宋', 'DengXian': '等线',
+             'Microsoft YaHei': '微软雅黑', 'SimHei': '黑体', 'SimSun': '宋体', 'NSimSun': None}
+    names = sorted({line.split(',')[0].strip() for line in out.splitlines()} - {''})
+    return [('', '默认（思源黑体）')] + [(n, known.get(n, n)) for n in names if known.get(n, n) and n != 'Source Han Sans CN' and not re.search(r'\b(HK|JP|KR|TC|Mono)\b', n)]
+
+
+WHEEL = [('', '左右切窗口'), ('spaces', '上下切工作区'), ('volume', '音量'), ('brightness', '亮度'), ('none', '什么都不做')]
+
+
+def page_bar(app):
+    b = 'bar.default.'
+
+    def ground():
+        base = B.ncfg_get(b + 'base', 'glass')
+        return base if base == 'glass' or float(B.ncfg_get(b + 'ground', 1.0)) > .01 else 'none'
+
+    def air():
+        v = B.ncfg_get(b + 'air', -1)
+        return v if isinstance(v, (int, float)) and v >= 0 else 4
+
+    def set_ground(v):
+        if v != 'glass':
+            B.ncfg_set(b + 'ground', 0.0 if v == 'none' else 1.0)
+        return B.ncfg_set(b + 'base', 'glass' if v == 'glass' else 'strip')
+    fused, drawn, capsules = face('fused'), face('fused', 'words', 'stickers'), face('capsules')
+    smoky = lambda: face('words')() and ground() == 'glass'
+    return Page('样子和大小',
+        Section('样子', '下面只列出选中的这一种能调的'),
+        Group(BarCards(FACES, *C(b + 'face', 'capsules'), 'capsules'), card=False),
+        Section('大小').when(drawn),
+        Group(Step('大小', '字、图标和玻璃一起缩放', 65, 130, *C(b + 'size', 100), 100, step=5, suffix='%'),
+              Step('上下留白', '栏和屏幕边、和窗口之间各空多少；调小就少占地方', 0, 12, air, lambda v: B.ncfg_set(b + 'air', v), 4, suffix=' px')).when(drawn),
+        Section('玻璃').when(fused),
+        Group(Seg('颜色', None, [('light', '浅'), ('dark', '深'), ('auto', '跟随系统')], *C(b + 'tone', 'light'), 'light').when(styled('liquid')),
+              Info('颜色现在跟着“外观 → 整体风格”。想要透明的玻璃，先在那里换成“通透液态”。', 50).when(styled('black', 'material')),
+              Step('圆角', '0 是方的', 0, 17, *C(b + 'round', 17), 17, suffix=' px'),
+              Step('两头的余地', '内容离玻璃边多远', 40, 200, *C(b + 'room', 100), 100, step=10, suffix='%'),
+              Step('各部分隔多开', None, 6, 48, *C(b + 'apart', 20), 20, step=2, suffix=' px')).when(fused),
+        Section('字').when(fused),
+        Group(Choice('字体', None, fonts, *C(b + 'font', ''), ''),
+              Seg('粗细', None, [(True, '粗'), (False, '细')], *C(b + 'heavy', True), True)).when(fused),
+        Section('胶囊').when(capsules),
+        Group(Switch('胶囊底', '每个组件带一个圆角底', *C(b + 'capsule', True), True),
+              Step('胶囊底不透明度', None, 0, 100, *percent(b + 'capsule_opacity', .5), 50, step=5, suffix='%'),
+              Step('胶囊圆角', None, 0, 20, *C(b + 'radius', 15), 15, suffix=' px'),
+              Step('组件间距', None, 0, 30, *C(b + 'spacing', 6), 6, suffix=' px'),
+              Step('两端留白', None, 0, 60, *C(b + 'padding', 14), 14, step=2, suffix=' px'),
+              Step('整条栏的底色', '0% 为完全透明', 0, 100, *percent(b + 'background_opacity', 0.0), 0, step=10, suffix='%')).when(capsules),
+        Section('贴纸').when(face('stickers')),
+        Group(Switch('小幽灵送歌', '换歌时它飞过去，把旧歌名撞掉，带来新的', *C(b + 'ghost', True), True),
+              Switch('灯光一直亮着', '平时也有彩色的光；关掉就只在有事时亮', *C(b + 'lights', False), False)).when(face('stickers')),
+        Section('底').when(face('words')),
+        Group(Seg('字写在什么上', '玻璃：浮着的圆角长条，透出后面的壁纸', [('glass', '玻璃'), ('strip', '深色条'), ('none', '没有')], ground, set_ground, 'glass'),
+              Step('玻璃有多暗', '壁纸很亮、字看不清时调高', 0, 90, *percent(b + 'smoke', .3), 30, step=5, suffix='%').when(smoky)).when(face('words')),
+        Section('空白处'),
+        Group(Choice('在空白处滚滚轮', '各部分上面的滚轮在“各个部分”里单独设', WHEEL, *C(b + 'wheel', ''), '')))
+
+
+# ------------------------------------------------------------------ the parts of the bar, one at a time
+ABOUT = dict(clock='时间；点开是日历、计时器和番茄钟', agenda='现在和接下来的日程；点开是时间轴', media='正在放的歌；点开是播放器', ruler='正在看的窗口和工作区', tray='输入法、后台应用的图标',
+             bell='通知；点开是通知中心', status='蓝牙、Wi-Fi、音量、亮度；点开是控制面板', battery='电量', grok='Grok Bot 的小队', power='锁屏、睡眠、重启、关机', awake='打开后不会自动关屏和睡眠',
+             pick='取屏幕上的颜色', shot='截图、标注、录屏', settings='打开这里', apps='打开启动器')
+ACTIONS = [('', '原来的'), ('none', '什么都不做'), ('archipel launch', '启动器'), ('archipel say', '一句话'), ('archipel settings', '桌面设置'), ('archipel-screenshot', '截图'),
+           ('archipel pick', '取色'), ('niri msg action toggle-overview', '工作区总览'), ('wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle', '静音 开/关'),
+           ('archipel awake toggle', '防休眠 开/关'), ('menu:power', '电源菜单'), ('archipel-lock', '锁屏'), ('own', '自己写命令…')]
+
+
+class Parts(Page):
+    """The bar in small, and below it the settings of the part that is chosen there."""
+
+    def __init__(self, app):
+        self.app, self.made, self.part = app, {}, ''
+        self.map = BarMap(lambda: self.part, self.open)
+        super().__init__('各个部分')
+        self.open(app.part or 'clock')
+
+    def items_of(self, name):
+        if name not in self.made:
+            self.made[name] = part_items(self.app, name, self)
+        return self.made[name]
+
+    def open(self, name):
+        if name not in B.part_names():
+            name = 'clock'
+        self.part = name
+        self.items = [Group(self.map, card=False), *self.items_of(name)]
+        self.app.request_draw()
+
+    def renew(self, name=None):
+        """Something was added or removed: everything is made again."""
+        self.made.clear()
+        self.map.read_at = 0.0
+        self.open(name or self.part)
+
+    def chapters(self):
+        return [(title, self.items_of(n), lambda n=n: self.open(n)) for n, title, _u in B.all_parts()]
+
+
+def click_row(name, key, title, sub):
+    path = 'component."%s".%s' % (name, key)
+    known = [k for k, _l in ACTIONS]
+    get = lambda: B.ncfg_get(path, '')
+    return [Choice(title, sub, ACTIONS, lambda: get() if get() in known else 'own', lambda v: B.ncfg_set(path, v), ''),
+            Text('命令', '用您自己的身份运行；回车确认', lambda: '' if get() == 'own' else get(), lambda v: B.ncfg_set(path, v or 'own'), '如 kitty').when(lambda: get() not in known or get() == 'own')]
+
+
+def part_items(app, name, page):
+    o = lambda key, usual=None: C('component."%s".%s' % (name, key), usual)
+    title = {n: t for n, t, _u in B.all_parts()}[name]
+    fused, own = face('fused'), name in B.customs()
+    sides = [('start', '左'), ('center', '中'), ('end', '右'), ('', '不放')]
+    there = lambda: bool(B.bar_side(name))
+
+    def put(v):
+        ok = B.bar_put(name, v)
+        page.map.read_at = 0.0
+        return ok
+
+    def step(by):
+        def go():
+            lay = B.bar_layout()
+            names = lay.get(B.bar_side(name))
+            if not names:
+                return
+            i = names.index(name)
+            j = max(0, min(len(names) - 1, i + by))
+            names.insert(j, names.pop(i))
+            B.ncfg_set('layout', lay)
+            page.map.read_at = 0.0
+            app.request_draw()
+        return go
+    side = Seg('放在哪', None, sides, lambda: B.bar_side(name), put, '')
+    side.test = lambda: setattr(side, 'value', B.bar_side(name)) or True        # it may have been dragged elsewhere meanwhile
+    out = [Section(title, ABOUT.get(name, '自己做的' if own else '')),
+           Group(side, Item('先后', '也可以在上面直接拖', None, [('往左', step(-1), False), ('往右', step(1), False)]).when(there))]
+    show, isle = [], []
+    if name == 'clock':
+        show = [Switch('显示秒', None, *o('seconds', False), False), Switch('12 小时制', None, *o('twelve', False), False),
+                Seg('旁边写日期', None, [('', '不写'), ('day', '日期'), ('week', '星期'), ('both', '都写')], *o('date', ''), ''),
+                Switch('旁边写天气', '城市在“系统 → 日期、语言与城市”里设', *o('weather', False), False)]
+        isle = page_clock(app)
+    elif name == 'agenda':
+        show = [Step('标题最长', None, 40, 420, *o('length', 150), 150, step=10, suffix=' px'),
+                Seg('前面写', None, [('time', '几点开始'), ('left', '还有多久'), ('none', '不写')], *o('when', 'time'), 'time'),
+                Seg('没有日程时', None, [('date', '写日期'), ('words', '写“没有安排”'), ('none', '收起来')], *o('idle', 'date'), 'date')]
+        isle = page_notion(app)
+    elif name == 'media':
+        show = [Switch('封面', None, *o('cover', True), True), Switch('歌手', '歌名后面有空位时才写', *o('artist', True), True),
+                Step('歌名最长', None, 60, 460, *o('length', 190), 190, step=10, suffix=' px'),
+                Seg('暂停时', None, [('show', '留着'), ('hide', '收起来')], *o('paused', 'show'), 'show')]
+        isle = page_media(app)
+    elif name == 'ruler':
+        deck = lambda: B.ncfg_get('bar.default.middle', 'icons') == 'deck'
+        show = [Seg('样子', '叠着的玻璃：一片是一个工作区，展开后看得到每个窗口，能点能拖', [('icons', '程序图标'), ('deck', '叠着的玻璃')], *C('bar.default.middle', 'icons'), 'icons'),
+                Seg('怎么展开', None, [('touch', '鼠标一碰'), ('click', '点一下')], *C('bar.default.opens', 'touch'), 'touch').when(deck),
+                Switch('写出窗口的名字', None, *o('name', True), True).when(lambda: not deck()),
+                Step('名字最长', None, 60, 420, *o('length', 240), 240, step=10, suffix=' px'),
+                Step('最多几个图标', None, 2, 16, *o('most', 9), 9, suffix=' 个').when(lambda: not deck())]
+        isle = page_hub(app)
+    elif name == 'tray':
+        show = [Switch('输入法（中 / En）', None, *o('ime', True), True), Switch('打开托盘的箭头', '关掉后用不到固定以外的图标', *o('arrow', True), True)]
+        isle = page_tray(app)
+    elif name == 'bell':
+        show = [Seg('有新通知时', None, [('number', '写几条'), ('dot', '一个蓝点'), ('none', '不提示')], *o('count', 'number'), 'number'),
+                Switch('没有新通知时收起来', '勿扰时仍然显示', *o('hide', False), False)]
+        isle = [Group(Item('通知弹出的样式和声音', '在“弹出与工具 → 通知”', None, [('去看看', lambda: app.go('noti'), False)], on_click=lambda: app.go('noti')))]
+    elif name == 'status':
+        show = [Switch(t, None, *o(k, True), True) for k, t in (('bluetooth', '蓝牙'), ('wifi', 'Wi-Fi'), ('volume', '音量'), ('brightness', '亮度'))] + [
+            Switch('一直写出音量数字', None, *o('number', False), False), Switch('调节时旁边出现长条', None, *o('bars', True), True)]
+        isle = page_status(app)
+    elif name == 'battery':
+        w = 'widget.battery.'
+        show = [Switch('写出百分比', None, *o('number', True), True)]
+        isle = [Group(Switch('插着电时收起来', None, *C(w + 'hide_when_plugged', True), True))]
+    elif name == 'grok':
+        isle = page_grok(app)
+    elif own:
+        isle = [Section('内容'), Group(*custom_rows(app, name, page))]
+    if show:
+        out += [Section('栏上显示什么').when(fused), Group(*show).when(fused)]
+    out += list(isle.some.all) if isinstance(isle, Page) else isle
+    if not own:
+        clicks = [r for key, t, sub in (('do_left', '左键', None), ('do_right', '右键', None), ('do_middle', '中键', None)) for r in click_row(name, key, t, sub)]
+        out += [Section('点它的时候', '默认是“原来的”；左键改掉后，就打不开它自己的面板了'),
+                Group(*clicks, Choice('滚轮', None, [('', '原来的'), *[(k or 'windows', t) for k, t in WHEEL]], *o('do_wheel', ''), ''))]
+
+        def reset():
+            B.ncfg_set('component."%s"' % name, {})
+            page.renew(name)
+            app.toast('%s 已恢复默认' % title)
+        out.append(Group(Button('恢复这一块的默认', '栏上显示什么、点击和滚轮；位置不变', '恢复', reset)))
+    return out
+
+
+TEMPLATES = [('时间日期', dict(icon='📅', text='', command="date '+%-m月%-d日'", every=30)),
+             ('处理器占用', dict(icon='🔥', text='', command="awk '/^cpu /{print $2+$4,$2+$4+$5}' /proc/stat; sleep .5; awk '/^cpu /{print $2+$4,$2+$4+$5}' /proc/stat", every=3)),
+             ('内存占用', dict(icon='🧠', text='', every=5, command="free | awk '/^Mem/{p=$3/$2; printf \"{\\\"text\\\":\\\"%d%%\\\",\\\"progress\\\":%.2f}\", p*100, p}'")),
+             ('打开程序的按钮', dict(icon='🚀', text='', click='kitty')),
+             ('自己的菜单', dict(icon='📚', text='', menu=[{'icon': '🌐', 'text': '浏览器', 'run': 'xdg-open https://www.bing.com'}, {'icon': '📁', 'text': '文件', 'run': 'nautilus --new-window'}]))]
+TEMPLATES[1][1]['command'] = "a=$(awk '/^cpu /{print $2+$4\" \"$2+$4+$5}' /proc/stat); sleep .5; b=$(awk '/^cpu /{print $2+$4\" \"$2+$4+$5}' /proc/stat); echo $a $b | awk '{p=($3-$1)/($4-$2); printf \"{\\\"text\\\":\\\"%d%%\\\",\\\"progress\\\":%.2f}\", p*100, p}'"
+
+
+def custom_rows(app, n, page):
+    """The settings of a component made by the user."""
+    def field(n, key, title, sub, ph=''):
+        def put(v):
+            if key == 'every':
+                try:
+                    v = max(1, int(float(v)))
+                except ValueError:
+                    return False
+            return B.custom_set(n, key, v)
+        return Text(title, sub, lambda: str(B.customs().get(n, {}).get(key, '')), put, ph)
+
+    def menu_line(n, k):
+        def get():
+            items = B.customs().get(n, {}).get('menu') or []
+            return '%s %s = %s' % (items[k].get('icon', ''), items[k].get('text', ''), items[k].get('run', '')) if k < len(items) else ''
+
+        def put(v):
+            items = list(B.customs().get(n, {}).get('menu') or [])
+            left, _, run = v.partition('=')
+            words = left.split()
+            icon = words.pop(0) if len(words) > 1 else ''
+            new_ = {'icon': icon, 'text': ' '.join(words), 'run': run.strip()} if v.strip() else None
+            if k < len(items):
+                items[k:k + 1] = [new_] if new_ else []
+            elif new_:
+                items.append(new_)
+            return B.custom_set(n, 'menu', items)
+        return Text('第 %d 项' % (k + 1), '写法：图标 名字 = 命令；清空就是删掉' if k == 0 else None, get, put, '空')
+    def delete():
+        ok = B.custom_delete(n)
+        app.pages.pop('custom', None)
+        page.renew('clock')
+        app.toast('已删除' if ok else '没能删除')
+    d = B.customs().get(n, {})
+    rows = [field(n, 'title', '名字', None), field(n, 'icon', '图标', '一个表情、文字，或系统图标名，如 mail-unread-symbolic', '没有'),
+            field(n, 'text', '固定文字', '有命令时显示命令的结果', '没有'), field(n, 'command', '显示这个命令的结果', '第一行文字，或 JSON（见 README）', '没有'),
+            field(n, 'every', '隔几秒更新', None, '10'), field(n, 'click', '左键运行', 'menu:%s 表示打开下面的菜单' % n, '没有'),
+            field(n, 'right', '右键运行', None, '没有'), field(n, 'up', '滚轮向上', None, '没有'), field(n, 'down', '滚轮向下', None, '没有'),
+            field(n, 'color', '颜色', '如 #ff8800', '跟随主题')]
+    if d.get('menu') is not None:
+        rows += [menu_line(n, k) for k in range(min(12, len(d['menu']) + 1))]
+    return rows + [Button('删除', '从栏上拿掉并删除设置', '删除', delete)]
+
+
+def page_custom(app):
+    def new(title, what):
+        def go():
+            name = B.custom_new(title, **dict(what))
+            if not name:
+                return app.toast('没能保存')
+            if 'menu' in what:
+                B.custom_set(name, 'click', 'menu:' + name)
+            app.part = name
+            if 'parts' in app.pages:
+                app.pages['parts'].renew(name)
+            GLib.idle_add(app.pages.pop, 'custom', None)
+            app.go('parts')
+            app.toast('已放到栏的右边，在这里改内容')
+        return go
+
+    def show(n):
+        def go():
+            app.part = n
+            if 'parts' in app.pages:
+                app.pages['parts'].open(n)
+            app.go('parts')
+        return go
+    mine = B.customs()
+    return Page('自己做一个',
+        Section('做一个新的', '点一下就放到栏的右边，接着改成自己要的样子'),
+        Group(*[Button(t, None, '添加', new(t, d)) for t, d in TEMPLATES]),
+        *([Section('做过的'), Group(*[Item(str(d.get('title') or n), n, None, [('去改', show(n), False)], on_click=show(n)) for n, d in mine.items()])] if mine else []),
+        Group(Info('命令用您自己的身份运行，和在终端里输入一样，只填自己看得懂的命令。', 50), card=False))
+
+
+def page_launcher(app):
+    def c(path, d=None):
+        return (lambda: B.ncfg_get(path, d)), (lambda v: B.ncfg_set(path, v))
+
+    asked = [0.0]
+
+    def forget():
+        if time.monotonic() - asked[0] > 5:
+            asked[0] = time.monotonic()
+            return app.toast('再点一次就清空，找不回来')
+        asked[0] = 0.0
+        n = B.launcher_forget()
+        app.toast('已清空 %d 条' % n if n is not None else '没能清空')
+    return Page('启动器',
+        Section('启动器', '搜应用、窗口、文件、设置和操作；中文名可以用拼音或首字母，也能直接算数'),
+        Group(Switch('在后台等着', '关掉后第一次按快捷键要多等一会儿，也不再记录剪贴板', *c('launcher.enabled', True), True),
+              Seg('位置', None, [('upper', '靠上'), ('middle', '居中')], *c('launcher.position', 'upper'), 'upper'),
+              Seg('刚打开时', '只有输入框时，按 ↓ 展开常用应用', [('plain', '只有输入框'), ('full', '带常用应用')], *c('launcher.start', 'plain'), 'plain'),
+              Switch('结果里带上文件', '关掉后仍可用 . 开头专门搜文件', *c('launcher.files', True), True),
+              Choice('搜网页用', '输入 ? 加关键词，或选结果里的最后一项', [('google', 'Google'), ('bing', '必应'), ('baidu', '百度'), ('duckduckgo', 'DuckDuckGo'), ('bilibili', '哔哩哔哩')],
+                     *c('launcher.web', 'google'), 'google')),
+        Section('剪贴板历史', '只存文字、只在本机、只有您能读；密码管理器标记过的内容不会存'),
+        Group(Switch('记录复制过的文字', '最多 1000 条，输入 ; 查看', *c('launcher.clipboard', True), True),
+              Button('清空历史', '删掉以后找不回来', '清空', forget)),
+        Group(Info('按键：↓ 展开常用应用，↑↓ 选择，回车打开，Ctrl+回车 另一种打开方式，Ctrl+1–9 直接打开第几个，Esc 清空或关闭；剪贴板里按 Delete 删掉一条。', 50), card=False))
+
+
+def page_dock(app):
+    return Page('程序坞与弹窗',
+        Section('程序坞', '屏幕下沿的程序图标；右键图标可以固定、移走或关闭窗口'),
+        Group(Switch('打开程序坞', None, *C('dock.enabled', False), False),
+              Seg('什么时候出现', None, [('auto', '鼠标碰到下沿'), ('always', '一直在')], *C('dock.mode', 'auto'), 'auto'),
+              Step('图标大小', None, 28, 80, *C('dock.size', 46), 46, step=2, suffix=' px')),
+        Section('音量和亮度弹窗', '按快捷键调节时弹出'),
+        Group(Switch('弹窗', None, *C('osd.enabled', True), True),
+              Seg('位置', None, [('bottom', '下面'), ('top', '上面')], *C('osd.position', 'bottom'), 'bottom')))
+
+
+def page_shot(app):
+    return Page('截图与录屏',
+        Section('截图翻译', '截图工具条上的“翻译”；文字在本机识别，点了翻译才会发出去'),
+        Group(Seg('译成', '自动：中文译成英文，其他语言译成中文', [('auto', '自动'), ('zh', '中文'), ('en', '英文')], *C('snap.to', 'auto'), 'auto')),
+        Section('录屏', '截图工具条上的圆点录一块，archipel record 录整个屏幕；存在 视频/录屏'),
+        Group(Seg('每秒画面', None, [(30, '30'), (60, '60')], *C('record.fps', 60), 60),
+              Switch('录下电脑的声音', '不录麦克风', *C('record.sound', True), True)))
+
+
+def page_ai(app):
+    key = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'archipel/translate-key'
+
+    def save_key(v):
+        v = (v or '').strip()
+        if not v:
+            return None
+        if not v.isascii() or any(ch.isspace() for ch in v):
+            return False
+        key.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(v)
+        return '密钥已保存'
+
+    def drop_key():
+        key.unlink(missing_ok=True)
+        return '密钥已删除'
+    keyed = lambda: B.ncfg_get('ai.source', 'service') == 'service'
+    return Page('AI',
+        Section('用谁', '截图翻译和“一句话”共用'),
+        Group(Seg('用哪一个', '本机的 Claude 用它自己登录的账号和额度，不用密钥', [('claude', '本机的 Claude'), ('service', '接口和密钥')], *C('ai.source', 'service'), 'service'),
+              Seg('Claude 的型号', None, [('haiku', 'Haiku，快'), ('sonnet', 'Sonnet，更细')], *C('ai.claude', 'haiku'), 'haiku').when(lambda: not keyed())),
+        Group(Info(lambda: '密钥：已填写' if key.exists() else '密钥：还没有填', 40),
+              Text('密钥', 'platform.deepseek.com 申请，只存本机', lambda: '', save_key, '粘贴后按回车', secret=True),
+              Text('接口地址', '兼容 OpenAI 格式的其他服务也可以', *C('snap.url', 'https://api.deepseek.com'), 'https://…'),
+              Text('模型', None, *C('snap.model', 'deepseek-flash'), 'deepseek-flash'),
+              Button('删除密钥', None, '删除', drop_key)).when(keyed),
+        Section('一句话', 'Mod+/ 打开；自己听得懂的马上做，不联网'),
+        Group(Switch('听不懂的问 AI', '会发出：这句和前几句话、时间、音量亮度这些开关状态；不发通知、日程和文件', *C('say.ai', True), True)))
+
+
+def page_media(app):
+    get, set_ = P('pyrider3/media-capsule')
+    return Page('媒体胶囊',
+        Section('宽度', '标题短的时候会自己变窄，超过最大宽度的标题会滚动').when(face('capsules')),
+        Group(Step('最大宽度', None, 96, 720, lambda: get('max_width', 360), lambda v: set_('max_width', v), 360, step=10, suffix=' px'),
+              Seg('标题滚动', None, [('never', '不滚动'), ('hover', '悬停时'), ('always', '一直滚动')],
+                  lambda: get('title_scroll', 'hover'), lambda v: set_('title_scroll', v), 'hover'),
+              Step('滚动速度', '数值越大越快', 8, 60, lambda: get('scroll_speed', 22), lambda v: set_('scroll_speed', v), 22, step=2)).when(face('capsules')),
+        Section('频谱'),
+        Group(Switch('跟着声音跳动的频谱', '关掉更省电', lambda: get('audio_spectrum', True), lambda v: set_('audio_spectrum', v), True),
+              Step('频谱条数', None, 8, 64, lambda: get('audio_spectrum_bands', 20), lambda v: set_('audio_spectrum_bands', v), 20, step=2).when(face('capsules'))))
+
+
+STYLE_FILE = Path.home() / '.local/state/desk-style/style.json'
+
+
+ACCENTS = [('auto', None), ('#3584E4', (.21, .52, .89)), ('#8B5CF6', (.55, .36, .96)), ('#E66AA3', (.9, .42, .64)),
+           ('#E5484D', (.9, .28, .3)), ('#F08C3A', (.94, .55, .23)), ('#2EB67D', (.18, .71, .49)), ('#1FA8A8', (.12, .66, .66))]
+
+
+def page_style(app):
+    def set_accent(v):
+        ok = B.json_set(STYLE_FILE, 'accent', v)
+        app.request_draw()
+        return ok
+    def set_style(v):
+        ok = B.json_set(STYLE_FILE, 'style', v)
+        # the bar's own capsules follow: see-through with the clear style, solid with the others
+        B.ncfg_set('bar.default.capsule_opacity', .5 if v == 'liquid' else 1.0)
+        return ok
+    def set_window(v):
+        ok = B.ncfg_set('settings.window', v)
+        if ok:
+            GLib.timeout_add(450, app.reopen)           # after the switch has been seen to move
+        return ok
+    return Page('整体风格',
+        Section('桌面的样子', '两种都一直在，随时可以换；快捷键不变'),
+        Group(Seg('布局', '画框：没有顶栏，一圈光贴着屏幕边，音量、音乐、程序、通知都从边上鼓出来', [('bar', '顶栏'), ('frame', '画框')],
+                  lambda: 'frame' if B.ncfg_get('frame.enabled', False) else 'bar', lambda v: B.ncfg_set('frame.enabled', v == 'frame'), 'bar')),
+        Section('整体风格', '所有的岛和面板一起切换，约 1 秒内生效'),
+        Group(StyleCards([('black', '黑色岛', '纯黑底，干净利落，任何壁纸上都清楚'),
+                          ('liquid', '通透液态', '背景清楚透出，边缘像厚玻璃一样折射；按钮是实心的'),
+                          ('material', 'Material', '谷歌的风格：整套颜色从强调色里生成，底色实心，按钮带色调')],
+                         lambda: B.json_get(STYLE_FILE, 'style', 'black'), set_style, 'black'), card=False),
+        Group(Seg('深浅', None, [('auto', '跟随系统'), ('light', '浅色'), ('dark', '深色')], lambda: B.json_get(STYLE_FILE, 'mode', 'auto'),
+                  lambda v: B.json_set(STYLE_FILE, 'mode', v), 'auto').when(styled('material')),
+              Step('折射强度', '通透液态的边缘把画面弯进来多少；太大时边上会出现倒影', 0, 250, lambda: B.json_get(STYLE_FILE, 'bend', 100),
+                   lambda v: B.json_set(STYLE_FILE, 'bend', v), 100, step=10, suffix='%').when(styled('liquid')),
+              Seg('明暗', None, [('dark', '深色'), ('light', '浅色')], *C('theme.shell_mode', 'dark'), 'dark').when(styled('black', 'liquid')),
+              Switch('深色时使用纯黑', None, *C('theme.pure_black_dark', True), True).when(styled('black', 'liquid'))),
+        Section('强调色', '开关、选中项、进度条的颜色；选了 Material 时，所有颜色都由它生成'),
+        Group(Swatches('强调色', '第一个是跟随桌面主题', ACCENTS, lambda: B.json_get(STYLE_FILE, 'accent', 'auto'), set_accent, 'auto')),
+        Section('桌面设置本身', '切换后会自己重新打开，停在这一页'),
+        Group(Switch('作为普通窗口打开', '像其他软件一样进工作区，可以平铺和改大小；底色实心，跟随系统的深浅色', lambda: B.ncfg_get('settings.window', False), set_window, False)),
+        Group(Info('“通透液态”背后的画面是实时的，所以录屏、共享屏幕和其他截图软件里看不到岛，archipel 的截图和 Print 能拍到。它的颜色会随背景深浅自动调整，保证文字清楚。', 62), card=False))
+
+
+TRAY = Path.home() / '.local/state/tray-island'
+
+
+def page_tray(app):
+    import cairo
+    import json
+    import time as _t
+    try:
+        data = json.loads((TRAY / 'items.json').read_text())
+    except (OSError, ValueError):
+        data = {}
+    items = [i for i in data.get('items', []) if isinstance(i, dict) and i.get('key')]
+    state = {'pins': [p for p in data.get('pins', []) if isinstance(p, str)]}
+    icons = {}
+    for it in items:
+        try:
+            icons[it['key']] = cairo.ImageSurface.create_from_png(it['png']) if it.get('png') else None
+        except (OSError, cairo.Error, MemoryError):
+            icons[it['key']] = None
+    group = Group()
+
+    def send(cmd, key, to=None):
+        try:
+            (TRAY / 'island-cmd.json').write_text(json.dumps({'seq': int(_t.time() * 1000), 'cmd': cmd, 'key': key, 'to': to}))
+        except OSError:
+            pass
+
+    def toggle(key, on):
+        if on and key not in state['pins']:
+            state['pins'].append(key)
+        elif not on and key in state['pins']:
+            state['pins'].remove(key)
+        send('pin' if on else 'unpin', key)
+        rebuild()
+        app.toast('已固定到栏上' if on else '已放回托盘')
+
+    def up(key):
+        i = state['pins'].index(key)
+        if i > 0:
+            state['pins'].insert(i - 1, state['pins'].pop(i))
+            send('move', key, i - 1)
+            rebuild()
+
+    def rebuild():
+        by = {i['key']: i for i in items}
+        order = [by[k] for k in state['pins'] if k in by] + [i for i in items if i['key'] not in state['pins']]
+        group.rows = [AppRow(i['key'], i['title'], (lambda k=i['key']: icons.get(k)), i['key'] in state['pins'], toggle, up,
+                             n == 0) for n, i in enumerate(order)]
+        app.request_draw()
+    rebuild()
+    if not items:
+        group.rows = [Info('还没有托盘图标的信息：点一下栏上的 ▾ 打开托盘，再回到这里。', 50)]
+    return Page('托盘',
+        Section('固定到栏上', '打开的应用会显示在 ▾ 和中/英之间；固定的按这里的顺序排列，点向上的箭头往前挪'),
+        group,
+        Group(Info('在托盘里右键一个应用，第一项也是「固定到栏上」。栏上的图标左键打开应用，右键打开它的菜单。', 50), card=False))
+
+
+def page_status(app):
+    get, set_ = P('local/status-capsule')
+    return Page('状态胶囊',
+        Section('图标', '蓝牙、Wi-Fi、音量、亮度这四个图标').when(face('capsules')),
+        Group(Seg('图标主题', None, [('line', '线条（简洁）'), ('cartoon', '卡通（会动）')],
+                  lambda: get('icon_style', 'line'), lambda v: set_('icon_style', v), 'line')).when(face('capsules')),
+        Group(Info('滚轮调节鼠标下的那一项；点开后是完整面板。音量面板里的「应用音量」可以给每个应用单独调音量。', 50), card=False))
+
+
+def page_grok(app):
+    get, set_ = P('local/grok-bot')
+    return Page('Grok Bot',
+        Section('栏上头像'),
+        Group(Switch('表情动画', '关掉后头像静止，更省电', lambda: get('animate', True), lambda v: set_('animate', v), True),
+              Switch('显示等待你的代理名字', None, lambda: get('show_name', True), lambda v: set_('show_name', v), True),
+              Switch('未安装 Grok Bot 时隐藏', None, lambda: get('hide_missing', True), lambda v: set_('hide_missing', v), True)),
+        Section('提醒与状态'),
+        Group(Switch('代理需要你处理时发通知', None, lambda: get('notify_waiting', True), lambda v: set_('notify_waiting', v), True),
+              Step('停止输出多久算空闲', None, 3, 120, lambda: get('working_window', 12), lambda v: set_('working_window', v), 12, suffix=' 秒')),
+        Section('聊天面板'),
+        Group(Step('显示最近的消息', '条数越少，打开聊天越流畅', 6, 60, lambda: get('chat_messages', 24), lambda v: set_('chat_messages', v), 24, step=6, suffix=' 条'),
+              Switch('启动时自动连接本机桥接', '发消息需要它', lambda: get('autostart_bridge', True), lambda v: set_('autostart_bridge', v), True)))
+
+
+def page_diag(app):
+    rows = {}
+
+    def restart(row):
+        row.busy = True
+        row.state, row.detail = 'checking', '正在重启…'
+        app.request_draw()
+
+        def work():
+            B.restart_component(row.comp['id'])
+            import time as _t
+            _t.sleep(4)
+            row.busy = False
+            refresh()
+            GLib.idle_add(app.toast, '%s 已重启' % row.comp['name'])
+        threading.Thread(target=work, daemon=True).start()
+
+    def refresh():
+        h = B.health()
+        for cid, row in rows.items():
+            if not row.busy:
+                row.state, row.detail = h.get(cid, ('warn', '未知'))
+        app.request_draw()
+
+    for c in B.COMPONENTS:
+        rows[c['id']] = Health(c, restart)
+
+    def loop():
+        import time as _t
+        while True:
+            try:
+                if app.flat[app.cur][0] == 'diag' and not app.closing:
+                    refresh()
+            except Exception:
+                pass
+            _t.sleep(2)
+    threading.Thread(target=loop, daemon=True).start()
+    threading.Thread(target=refresh, daemon=True).start()
+    WD = Path.home() / '.local/state/archipel-watchdog'
+
+    def watchdog_text():
+        import json
+        import time as _t
+        try:
+            st = json.loads((WD / 'status.json').read_text())
+        except (OSError, ValueError):
+            return '自动恢复没有运行（archipel-watchdog 服务未启动）。'
+        if _t.time() - st.get('t', 0) > 30:
+            return '自动恢复好像停了：最近 30 秒没有检查。'
+        try:
+            lines = [l for l in (WD / 'log.txt').read_text().splitlines() if ' restarting ' in l or 'recycling' in l]
+        except OSError:
+            lines = []
+        today = _t.strftime('%Y-%m-%d')
+        n = sum(1 for l in lines if l.startswith(today))
+        last = ''
+        if lines:
+            l = lines[-1]
+            who = l.split(' restarting ')[1].split(':')[0] if ' restarting ' in l else 'notifd'
+            name = next((c['name'] for c in B.COMPONENTS if c['id'] == who), who)
+            last = '；最近一次：%s %s' % (l[5:16], name)
+        return '自动恢复已开启：组件出问题 10 秒内自动重启并发通知。今天自动重启 %d 次%s。' % (n, last)
+    return Page('运行状态',
+        Section('栏上的组件', '每 2 秒检查一次；红色的点一下「重启」就能恢复'),
+        Group(Info(watchdog_text, 50)),
+        Group(*rows.values()),
+        Group(Info('重启一个组件只需要几秒；重启顶栏时整条栏会闪一下，岛和胶囊的程序不受影响。', 50), card=False))
+
+
+CATEGORIES = [
+    ('home', '首页', 'home', [('home', '首页', SP.page_home)]),
+    ('look', '外观', 'palette', [('style', '整体风格', page_style), ('wallpaper', '壁纸', page_wallpaper), ('we', '动态壁纸', page_we)]),
+    ('bar', '顶栏', 'bar', [('parts', '各个部分', Parts), ('bar', '样子和大小', page_bar), ('custom', '自己做一个', page_custom)]),
+    ('win', '窗口', 'window', [('glass', '透明与模糊', page_glass), ('niri', '边框与间距', page_niri), ('columns', '排列与鼠标', page_columns), ('motion', '动画与手感', page_motion)]),
+    ('tools', '弹出与工具', 'grid', [('noti', '通知', page_notifications), ('launcher', '启动器', page_launcher), ('dock', '程序坞与弹窗', page_dock), ('shot', '截图与录屏', page_shot), ('ai', 'AI', page_ai)]),
+    ('net', '网络与蓝牙', 'wifi', [('wifi', 'Wi‑Fi 与网络', SP.page_wifi), ('bt', '蓝牙', SP.page_bt)]),
+    ('av', '声音与显示', 'speaker', [('sound', '声音', SP.page_sound), ('display', '显示与夜间模式', SP.page_display)]),
+    ('dev', '输入与电源', 'keyboard', [('input', '键盘与触控板', SP.page_input), ('power', '电源与电池', SP.page_power)]),
+    ('sys', '系统', 'apps', [('defaults', '默认应用', SP.page_defaults), ('startup', '开机启动', SP.page_startup),
+                             ('datetime', '日期、语言与城市', SP.page_datetime), ('diag', '运行状态', page_diag), ('more', '关于与更多', SP.page_more)]),
+]
+# names that pages had in former times, and the parts of the bar: `archipel settings clock` opens the page of the parts with the clock
+ALIASES = {
+    'clock': ('parts', 'clock', '时钟'),
+    'notion': ('parts', 'agenda', '日程'),
+    'media': ('parts', 'media', '媒体'),
+    'hub': ('parts', 'ruler', '窗口和工作区'),
+    'tray': ('parts', 'tray', '托盘'),
+    'bell': ('parts', 'bell', '通知铃铛'),
+    'status': ('parts', 'status', '状态图标'),
+    'battery': ('parts', 'battery', '栏上的电量'),
+    'grok': ('parts', 'grok', 'Grok Bot'),
+    'extras': ('ai', ''),
+}

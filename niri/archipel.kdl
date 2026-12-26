@@ -1,0 +1,27 @@
+// archipel's rules for niri. Written by its installer; include it from config.kdl:
+//   include optional=true "archipel.kdl"
+
+// The wallpaper stays full-screen behind the overview. For that it lies behind the workspaces, which must be clear.
+layout {
+    background-color "transparent"
+}
+layer-rule {
+    match namespace="^archipel-wallpaper$"
+    place-within-backdrop true
+}
+
+// The islands stay out of screen captures: they look at the screen themselves, to see what is behind them (see
+// notifd/gfx.py). niri's own screenshots (Print) and archipel's still show them; recordings, shared screens and other
+// screenshot programs do not.
+// Remove this rule and run "archipel restart all" to undo it.
+layer-rule {
+    match namespace="^(menu|osd|dock|launcher)-island$"
+    match namespace="^ruler-panel$"
+    match namespace="^desk-settings$"
+    match namespace="^desk-password$"
+    block-out-from "screen-capture" kind="hide"
+}
+// The same for the islands of the bar, while they look at the screen: archipel puts this file there and takes it away again.
+include optional=true "archipel-hide.kdl"
+// Is there only for the moment in which archipel-screenshot takes its picture (islands/kit/capture.py).
+include optional=true "archipel-shot.kdl"

@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="archipel_glass_v1">
+  <interface name="archipel_glass_v1" version="5">
+    <description summary="liquid glass behind a surface">
+      The compositor draws a pane of liquid glass right below the surface: what is behind it, softened, bent at the edges and
+      carried along by a slow flow. It is made from the very frame it is shown in, so it never lags behind.
+    </description>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="set">
+      <description summary="place the glass">
+        Double-buffered, see wl_surface.commit. Lengths are in surface-local coordinates.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+      <arg name="radius" type="fixed"/>
+      <arg name="alpha" type="fixed"/>
+      <arg name="shade" type="fixed" summary="0 dark glass, 1 light glass"/>
+      <arg name="smoke" type="fixed" summary="strength of the tint on dark glass"/>
+      <arg name="gain_dark" type="fixed"/>
+      <arg name="gain_light" type="fixed"/>
+      <arg name="time" type="fixed" summary="of the flow, in seconds; since version 3, if negative: the compositor keeps the flow going itself, at this speed"/>
+      <arg name="stir" type="fixed" summary="0 at rest, 1 just moved"/>
+      <arg name="cover" type="fixed" summary="height of a bar at the top of the output; not 0: the glass shows what is behind the bar (namespace archipel-bar), never the bar itself. Before version 4 that was only an approximation"/>
+    </request>
+
+    <request name="unset">
+      <description summary="no glass; double-buffered"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <request name="tune" since="2">
+      <description summary="the character of the glass">
+        Double-buffered like set, and kept until it is sent again. Without it the glass has the values of the compositor.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="bend_x" type="fixed" summary="how far beyond its left and right edges the glass looks"/>
+      <arg name="bend_y" type="fixed" summary="the same for the top and the bottom"/>
+      <arg name="band_x" type="fixed" summary="how far into the pane that reaches"/>
+      <arg name="band_y" type="fixed"/>
+      <arg name="flow" type="fixed" summary="how far the flow carries the picture"/>
+      <arg name="glint" type="fixed" summary="light and shade that travel with the flow"/>
+      <arg name="veil" type="fixed" summary="white over light glass"/>
+      <arg name="blur" type="fixed" summary="softness"/>
+    </request>
+
+    <request name="shape" since="5">
+      <description summary="one of several bodies of glass that melt together">
+        Double-buffered like set, and kept until it is sent again. While a surface has shapes, they are its glass instead of the
+        rectangle of set, whose alpha, shade and gains still count. Shapes of one group melt where they come close to each other;
+        different groups never touch. They also throw their own shadow.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="index" type="uint" summary="which one, 0 to 11"/>
+      <arg name="group" type="uint" summary="0, 1 or 2"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed" summary="0: there is no such shape any more"/>
+      <arg name="height" type="fixed"/>
+      <arg name="radius" type="fixed"/>
+      <arg name="melt" type="fixed" summary="how far it reaches out for the others"/>
+    </request>
+
+    <request name="lend" since="5">
+      <description summary="let the bar draw the shapes of this surface">
+        The shapes become part of the glass of the bar (namespace archipel-bar) on the same output, below this surface, and melt
+        with those of the bar. Without such a bar they are drawn as if they had not been lent. Double-buffered.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="lent" type="uint"/>
+    </request>
+  </interface>
+</protocol>

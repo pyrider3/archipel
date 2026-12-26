@@ -1,0 +1,16 @@
+#!/bin/sh
+# archipel-brightness up|down [percent]: the built-in screen, through logind (no root needed). Small, because a held key runs
+# it many times a second.
+for d in /sys/class/backlight/intel_backlight /sys/class/backlight/amdgpu_bl* /sys/class/backlight/*; do [ -r "$d/max_brightness" ] && break; done
+read -r now < "$d/brightness" && read -r max < "$d/max_brightness" || exit 1
+step=$(( max * ${2:-1} / 100 )); [ "$step" -ge 1 ] || step=1
+case "$1" in
+    up) new=$(( now + step )) ;;
+    down) new=$(( now - step )) ;;
+    *) echo "archipel-brightness up|down [percent]" >&2; exit 2 ;;
+esac
+low=$(( (max + 99) / 100 ))
+[ "$new" -ge "$low" ] || new=$low
+[ "$new" -le "$max" ] || new=$max
+printf "%s %s\n" "$new" "$max" > "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/archipel/brightness" 2>/dev/null      # for the pop-up
+exec busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session SetBrightness ssu backlight "${d##*/}" "$new"

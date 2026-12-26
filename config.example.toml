@@ -1,0 +1,43 @@
+# archipel 的手写设置。保存后一秒内生效；写错了会沿用上一次的设置，不会让顶栏消失。
+# 大多数东西在“桌面设置”里点着改就行。写在这里的项目优先，桌面设置就改不动它了。
+
+# 组件的顺序。可用：clock agenda media ruler tray bell status battery grok
+# [layout]
+# start = ["clock", "agenda", "media"]
+# center = ["ruler"]
+# end = ["tray", "bell", "status", "battery", "grok"]
+
+# 某块屏幕想要不同的布局或壁纸，就按屏幕名单独写（没写的部分用上面的）：
+# [output."HDMI-A-1"]
+# enabled = true
+# end = ["bell", "status"]
+# wallpaper = "~/Pictures/wall/某张图.jpg"
+
+# [bar]
+# thickness = 34            # 栏高
+# scroll_up = ["niri", "msg", "action", "focus-column-left"]     # 在空白处滚动时做什么
+# scroll_down = ["niri", "msg", "action", "focus-column-right"]
+
+# [colors]
+# accent = "#3584e4"
+# text = "#ffffff"
+# surface = "#000000"       # 胶囊底色
+
+# 单个组件的设置，例如：
+# [component.ruler]
+# width = 320
+# [component.battery]
+# hide_when_plugged = false
+
+# 后台功能，不想要哪个就写 false
+# [services]
+# tray = true               # 托盘图标的登记
+# notifications = true      # 通知
+# weather = true            # 天气
+# wallpaper = true          # 壁纸
+# session = true            # 自动关屏、锁屏、管理员密码弹窗
+# nightlight = true         # 夜间模式
+
+# [weather]
+# latitude = 0.0            # 不写就用桌面设置里的城市
+# longitude = 0.0

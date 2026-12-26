@@ -1,0 +1,17 @@
+[Unit]
+Description=archipel: the bar, which also starts the islands and services
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# what a session that is over has left behind
+ExecStartPre=-/usr/bin/python3 %h/.local/share/archipel/bin/archipel tidy
+ExecStart=/usr/bin/python3 %h/.local/share/archipel/bar/bar.py
+ExecStopPost=-/usr/bin/python3 %h/.local/share/archipel/bin/archipel tidy
+Restart=on-failure
+RestartSec=1
+# the islands have their own locks and outlive a restart of the bar
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

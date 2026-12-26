@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""archipel-import: carry over the settings from Noctalia and from the time before archipel had its own folders.
+
+Only copies, and never overwrites what is already there. Prints what it took.
+"""
+import json
+import os
+import shutil
+import sys
+import tomllib
+from pathlib import Path
+from urllib.parse import quote
+
+HOME = Path.home()
+STATE = Path((os.environ.get('XDG_STATE_HOME') or str(HOME / '.local/state')))
+HOUSE, NEW = HOME / '.config/archipel', STATE / 'archipel'
+NOCTALIA, PLUGINS = STATE / 'noctalia', STATE / 'noctalia/plugins/data'
+took = []
+
+
+def write(path, value, what):
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=1))
+    took.append(what)
+
+
+def copy(src, dst, what):
+    if not src.exists() or dst.exists():
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    (shutil.copytree if src.is_dir() else shutil.copy2)(src, dst)
+    took.append(what)
+
+
+def noctalia():
+    try:
+        old = tomllib.loads((NOCTALIA / 'settings.toml').read_text())
+    except (OSError, ValueError):
+        return
+    sub = lambda d, *keys: {k: d[k] for k in keys if isinstance(d, dict) and k in d}
+    new = {}
+    bar = sub(old.get('bar', {}).get('default', {}), 'thickness', 'padding', 'capsule', 'capsule_padding', 'capsule_thickness',
+              'capsule_opacity', 'radius', 'background_opacity')
+    if bar:
+        new['bar'] = {'default': bar}
+    for key in ('idle', 'nightlight'):
+        if isinstance(old.get(key), dict):
+            new[key] = old[key]
+    for key, keep in (('lockscreen', ('lock_before_suspend',)), ('location', ('address',)), ('theme', ('shell_mode', 'pure_black_dark'))):
+        if sub(old.get(key), *keep):
+            new[key] = sub(old[key], *keep)
+    ours = ('cyber-ruler', 'status-capsule', 'clock-island', 'notifd-bell', 'grok-bot', 'tray-island', 'notion-now', 'media-capsule')
+    new['plugin_settings'] = {k: v for k, v in old.get('plugin_settings', {}).items() if k.split('/')[-1] in ours}
+    new['widget'] = {k: {o: x for o, x in v.items() if o not in ('type', 'enabled')}
+                     for k, v in old.get('widget', {}).items() if k in ours + ('battery',) and isinstance(v, dict)}
+    wall = {k: sub(v, 'path') for k, v in old.get('wallpaper', {}).items() if k == 'default' and isinstance(v, dict)}
+    each = {k: sub(v, 'path') for k, v in old.get('wallpaper', {}).get('monitors', {}).items() if isinstance(v, dict)}
+    if wall or each:
+        new['wallpaper'] = dict(wall, **({'monitors': each} if each else {}))
+    write(HOUSE / 'settings.json', new, 'Noctalia 里的设置（顶栏外观、空闲时间、壁纸、城市、各组件选项）')
+    theme = old.get('theme', {})
+    if theme.get('source') == 'community':
+        copy(NOCTALIA / 'community-palettes' / (quote(str(theme.get('community_palette'))) + '.json'), HOUSE / 'palette.json', '配色')
+    try:
+        place = json.loads((HOME / '.cache/noctalia/location.json').read_text())
+        write(NEW / 'location.json', {k: place[k] for k in ('address', 'latitude', 'longitude')}, '城市的位置')
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    copy(HOME / '.cache/noctalia/weather.json', NEW / 'weather.json', '最近的天气')
+
+
+def main():
+    noctalia()
+    for name in ('bar-pins.json', 'read-receipts.json'):
+        copy(PLUGINS / 'local/grok-bot' / name, NEW / 'grok' / name, 'Grok Bot 的常驻与已读')
+    copy(PLUGINS / 'pyrider3/dropover', NEW / 'dropover', '暂存架')
+    copy(PLUGINS / 'tadomika_ari/w-engine/data.json', NEW / 'w-engine/data.json', '正在用的动态壁纸')
+    copy(PLUGINS / 'tadomika_ari/w-engine/thumbs', NEW / 'w-engine/thumbs', '动态壁纸缩略图')
+    for name in ('we.json', 'niri-appearance.json', 'system-prefs.json'):
+        copy(HOME / '.config/desk-settings' / name, HOUSE / name, '桌面设置的偏好')
+    for name in ('lock.png', 'accent'):
+        copy(STATE / 'desk-bar' / name, NEW / name, '锁屏背景')
+    copy(STATE / 'desk-bar/weather.json', NEW / 'weather.json', '最近的天气')
+    print('\n'.join('  带过来：' + t for t in dict.fromkeys(took)) or '  没有要带过来的旧设置')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

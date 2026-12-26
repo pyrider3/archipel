@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+# built by install.sh
+*.so
+notifd/livewin/livewin
+# written while running
+islands/dropover/shelf.json
+settings-app/error.txt
+translate-key

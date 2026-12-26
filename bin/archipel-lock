@@ -1,0 +1,47 @@
+#!/bin/sh
+# archipel-lock          lock the screen and stay until it is unlocked
+# archipel-lock --wait   return as soon as it is locked (before the computer sleeps)
+#
+# hyprlock draws the lock screen. If it ends in any other way than by the right password, niri keeps the screen locked
+# and swaylock takes over at once, so a crash neither opens the screen nor shuts you out.
+# Way out if both are stuck: Ctrl+Alt+F3, log in, then: pkill -USR1 hyprlock; pkill -USR1 swaylock
+run=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+state=${XDG_STATE_HOME:-$HOME/.local/state}/archipel
+here=$(dirname "$(readlink -f "$0")")
+
+if [ "$1" = --wait ]; then
+    rm -f "$run/archipel-lock.up"
+    setsid -f "$0" >/dev/null 2>&1
+    i=0
+    while [ $i -lt 30 ] && [ ! -e "$run/archipel-lock.up" ]; do sleep .1; i=$((i + 1)); done
+    sleep .5                    # its first picture
+    exit 0
+fi
+
+exec 9>"$run/archipel-lock.lock"
+flock -n 9 || { : > "$run/archipel-lock.up"; exit 0; }            # locked already
+if ! command -v hyprlock >/dev/null && ! command -v swaylock >/dev/null; then
+    notify-send -u critical -a 锁屏 没有锁上 "还没有安装 hyprlock 或 swaylock"
+    exit 1
+fi
+wall=$state/lock.png
+[ -r "$wall" ] || wall=
+accent=$(cat "$state/accent" 2>/dev/null || echo 3584e4)
+conf=$run/archipel-lock.conf
+sed -e "s|@WALL@|$wall|" -e "s|@ACCENT@|rgb($accent)|" "$here/hyprlock.conf" > "$conf"
+
+try=0
+while :; do
+    : > "$run/archipel-lock.up"
+    if [ $try -eq 0 ] && command -v hyprlock >/dev/null; then
+        hyprlock --config "$conf" 9>&- && break
+    elif command -v swaylock >/dev/null; then
+        swaylock -e -c 0e0f16 ${wall:+-i "$wall" -s fill} --indicator-idle-visible --indicator-radius 70 --indicator-thickness 6 --inside-color 14151e6b \
+            --ring-color ffffff59 --key-hl-color "$accent" --line-uses-inside --separator-color 00000000 --text-color ffffff 9>&- && break
+    else
+        hyprlock --config "$conf" 9>&- && break
+    fi
+    try=$((try + 1))
+    sleep .3
+done
+rm -f "$run/archipel-lock.up" "$conf"

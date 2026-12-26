@@ -1,0 +1,11 @@
+[Unit]
+Description=archipel: fetch the schedule every two minutes
+
+[Timer]
+OnStartupSec=15
+OnActiveSec=5
+OnUnitInactiveSec=120
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,6 @@
+// Written and removed by archipel (bar/bar.py): the islands that grow out of the bar stay out of screen captures, except in the
+// look in which the bar draws their glass (bar.face "fused"). There they need no picture of the screen and may be seen.
+layer-rule {
+    match namespace="^(clock|media|notion|status|tray|grok)-island$"
+    block-out-from "screen-capture" kind="hide"
+}

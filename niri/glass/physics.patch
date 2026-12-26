@@ -1,0 +1,2462 @@
+diff --git a/src/layout/closing_window.rs b/src/layout/closing_window.rs
+index 368ae210..1ae9c335 100644
+--- a/src/layout/closing_window.rs
++++ b/src/layout/closing_window.rs
+@@ -14,6 +14,7 @@ use smithay::backend::renderer::Texture;
+ use smithay::utils::{Logical, Point, Rectangle, Scale, Size, Transform};
+ use smithay::wayland::compositor::{Blocker, BlockerState};
+ 
++use super::wobble::{deflated, strengths};
+ use crate::animation::Animation;
+ use crate::niri_render_elements;
+ use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
+@@ -270,6 +271,21 @@ impl ClosingWindow {
+             return Some(elem.into());
+         }
+ 
++        let strength = strengths().swell;
++        if strength > 0. {
++            let relative = self.pos - Point::from((view_rect.loc.x, 0.));
++            let location = relative.to_physical_precise_round(scale).to_logical(scale);
++            // It is still to be seen while it caves in, and fades towards the end.
++            let alpha = 1. - clamped_progress.powi(2);
++            let elem = deflated(
++                ctx.renderer, buffer.texture(), offset, self.geo_size, clamped_progress, strength, location, scale,
++                alpha as f32,
++            );
++            if let Some(elem) = elem {
++                return Some(elem.into());
++            }
++        }
++
+         let elem = TextureRenderElement::from_texture_buffer(
+             buffer.clone(),
+             Point::from((0., 0.)),
+diff --git a/src/layout/mod.rs b/src/layout/mod.rs
+index bba9f415..7435a5a6 100644
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -81,10 +81,12 @@ pub mod focus_ring;
+ pub mod insert_hint_element;
+ pub mod monitor;
+ pub mod opening_window;
++pub mod physics;
+ pub mod scrolling;
+ pub mod shadow;
+ pub mod tab_indicator;
+ pub mod tile;
++pub mod wobble;
+ pub mod workspace;
+ 
+ #[cfg(test)]
+@@ -1975,14 +1977,18 @@ impl<W: LayoutElement> Layout<W> {
+         let Some(workspace) = self.active_workspace_mut() else {
+             return;
+         };
+-        workspace.focus_left();
++        if !workspace.focus_left() {
++            workspace.push_row(1.);
++        }
+     }
+ 
+     pub fn focus_right(&mut self) {
+         let Some(workspace) = self.active_workspace_mut() else {
+             return;
+         };
+-        workspace.focus_right();
++        if !workspace.focus_right() {
++            workspace.push_row(-1.);
++        }
+     }
+ 
+     pub fn focus_column_first(&mut self) {
+@@ -2915,6 +2921,7 @@ impl<W: LayoutElement> Layout<W> {
+         self.update_render_elements_time = self.clock.now();
+ 
+         let zoom = self.overview_zoom();
++        let mut dragged = None;
+         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
+             if output.is_none_or(|output| move_.output == *output) {
+                 let pos_within_output = move_.tile_render_location(zoom);
+@@ -2931,6 +2938,12 @@ impl<W: LayoutElement> Layout<W> {
+                         .downscale(zoom);
+ 
+                 move_.tile.update_render_elements(true, view_rect);
++
++                let zooming = self.overview_progress.as_ref().is_some_and(|p| p.is_animation());
++                let pos = pos_within_output.downscale(zoom);
++                move_.tile.wobble_seen(pos, true, zooming, 0.);
++                let size = move_.tile.animated_tile_size();
++                dragged = Some((move_.output.clone(), Rectangle::new(pos, size)));
+             }
+         }
+ 
+@@ -2955,6 +2968,15 @@ impl<W: LayoutElement> Layout<W> {
+                     && !matches!(self.interactive_move, Some(InteractiveMoveState::Moving(_)));
+                 mon.set_overview_progress(self.overview_progress.as_ref());
+                 mon.update_render_elements(is_active);
++
++                let zooming = self.overview_progress.as_ref().is_some_and(|p| p.is_animation());
++                let rect = dragged.as_ref().filter(|(o, _)| *o == mon.output).map(|(_, rect)| *rect);
++                let back = mon.update_physics(rect, zooming);
++                if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
++                    for (side, at, speed) in back {
++                        move_.tile.wobble_bumped(side, at, speed);
++                    }
++                }
+             }
+         }
+     }
+@@ -4155,6 +4177,7 @@ impl<W: LayoutElement> Layout<W> {
+                     .with_merged_layout(workspace_config.as_ref().map(|(_, c)| c))
+                     .adjusted_for_scale(scale);
+                 tile.update_config(view_size, scale, Rc::new(options));
++                tile.wobble_grabbed(pointer_ratio_within_window);
+ 
+                 if is_floating {
+                     // Unlock the view in case we locked it moving a fullscreen window that is
+@@ -4305,6 +4328,8 @@ impl<W: LayoutElement> Layout<W> {
+             unreachable!()
+         };
+ 
++        move_.tile.wobble_released(true);
++
+         for mon in self.monitors_mut() {
+             mon.dnd_scroll_gesture_end();
+         }
+@@ -4563,7 +4588,15 @@ impl<W: LayoutElement> Layout<W> {
+                 for mon in monitors {
+                     for ws in &mut mon.workspaces {
+                         if ws.has_window(&window) {
+-                            return ws.interactive_resize_begin(window, edges);
++                            let begun = ws.interactive_resize_begin(window.clone(), edges);
++                            if begun {
++                                if let Some(tile) =
++                                    ws.tiles_mut().find(|tile| *tile.window().id() == window)
++                                {
++                                    tile.wobble_resized(edges);
++                                }
++                            }
++                            return begun;
+                         }
+                     }
+                 }
+@@ -4626,6 +4659,11 @@ impl<W: LayoutElement> Layout<W> {
+                     for ws in &mut mon.workspaces {
+                         if ws.has_window(window) {
+                             ws.interactive_resize_end(Some(window));
++                            if let Some(tile) =
++                                ws.tiles_mut().find(|tile| tile.window().id() == window)
++                            {
++                                tile.wobble_released(false);
++                            }
+                             return;
+                         }
+                     }
+diff --git a/src/layout/monitor.rs b/src/layout/monitor.rs
+index 0a5a05c3..4141b34e 100644
+--- a/src/layout/monitor.rs
++++ b/src/layout/monitor.rs
+@@ -10,6 +10,8 @@ use smithay::backend::renderer::element::utils::{
+ use smithay::output::Output;
+ use smithay::utils::{Logical, Point, Rectangle, Size};
+ 
++use super::physics::{self, Body, Physics};
++use super::wobble::Side;
+ use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
+ use super::scrolling::{Column, ColumnWidth};
+ use super::tile::Tile;
+@@ -73,6 +75,9 @@ pub struct Monitor<W: LayoutElement> {
+     pub(super) workspace_switch: Option<WorkspaceSwitch>,
+     /// Indication where an interactively-moved window is about to be placed.
+     pub(super) insert_hint: Option<InsertHint>,
++    /// Windows bumping into each other.
++    physics: Physics<W::Id>,
++    physics_zoom: f64,
+     /// Insert hint element for rendering.
+     insert_hint_element: InsertHintElement,
+     /// Location to render the insert hint element.
+@@ -338,6 +343,8 @@ impl<W: LayoutElement> Monitor<W> {
+             active_workspace_idx,
+             previous_workspace_id: None,
+             insert_hint: None,
++            physics: Physics::default(),
++            physics_zoom: 1.,
+             insert_hint_element: InsertHintElement::new(options.layout.insert_hint),
+             insert_hint_render_loc: None,
+             overview_open: false,
+@@ -1004,6 +1011,7 @@ impl<W: LayoutElement> Monitor<W> {
+             }
+             _ => self.active_workspace_idx.saturating_sub(1),
+         };
++        self.push_against_end(new_idx, 1.);
+ 
+         self.activate_workspace_maybe_animated(new_idx, animate);
+     }
+@@ -1019,6 +1027,7 @@ impl<W: LayoutElement> Monitor<W> {
+             _ => min(self.active_workspace_idx + 1, self.workspaces.len() - 1),
+         };
+ 
++        self.push_against_end(new_idx, -1.);
+         self.activate_workspace_maybe_animated(new_idx, animate);
+     }
+ 
+@@ -1108,6 +1117,80 @@ impl<W: LayoutElement> Monitor<W> {
+                 .any(|ws| ws.are_transitions_ongoing())
+     }
+ 
++    /// There is no further workspace on that side: this one runs into the end and bounces back.
++    fn push_against_end(&mut self, new_idx: usize, direction: f64) {
++        if new_idx != self.active_workspace_idx || self.workspace_switch.is_some() {
++            return;
++        }
++        for (tile, _, _) in self.workspaces[new_idx].tiles_for_physics() {
++            tile.wobble_pushed([0., direction * 620.]);
++        }
++    }
++
++    /// Tell every tile where it is now, and let them bump into each other. Returns what the dragged one feels of that.
++    pub(super) fn update_physics(
++        &mut self,
++        dragged: Option<Rectangle<f64, Logical>>,
++        zooming: bool,
++    ) -> Vec<(Side, f64, f64)> {
++        let zoom = self.overview_zoom();
++        let zooming = zooming || (zoom - self.physics_zoom).abs() > 1e-6;
++        self.physics_zoom = zoom;
++
++        let now = self.clock.now().as_secs_f64();
++        let gaps = self.options.layout.gaps;
++        let view = Rectangle::from_size(self.view_size.downscale(zoom));
++
++        let mut bodies = Vec::new();
++        for (ws, geo) in self.workspaces_with_render_geo_mut(true) {
++            let place = ws.id().get();
++            for (tile, pos, tiled) in ws.tiles_for_physics() {
++                let rect = Rectangle::new(geo.loc.downscale(zoom) + pos, tile.animated_tile_size());
++                let id = tile.window().id().clone();
++                let visible = rect.overlaps(view);
++                bodies.push(Body { id, place, rect, tiled, visible });
++            }
++        }
++        let late = self.physics.late(&bodies, super::wobble::strengths().train);
++
++        // Each is told where it is now, and is asked how far from there it is to be seen.
++        let mut n = 0;
++        let mut sideways = Vec::with_capacity(bodies.len());
++        for (ws, _) in self.workspaces_with_render_geo_mut(true) {
++            for (tile, _, _) in ws.tiles_for_physics() {
++                tile.wobble_seen(bodies[n].rect.loc, bodies[n].visible, zooming, late[n]);
++                sideways.push(tile.wobble_sideways());
++                n += 1;
++            }
++        }
++        let clashes = physics::clashes(&bodies, &sideways, gaps);
++        if !clashes.is_empty() {
++            let mut n = 0;
++            for (ws, _) in self.workspaces_with_render_geo_mut(true) {
++                for (tile, _, _) in ws.tiles_for_physics() {
++                    for clash in clashes.iter().filter(|clash| clash.body == n) {
++                        tile.wobble_clash(clash.speed);
++                    }
++                    n += 1;
++                }
++            }
++        }
++        bodies.retain(|body| body.visible);
++
++        let (bumps, back) = self.physics.step(now, &bodies, dragged, gaps);
++        if !bumps.is_empty() {
++            for (ws, _) in self.workspaces_with_render_geo_mut(true) {
++                for (tile, _, _) in ws.tiles_for_physics() {
++                    let id = tile.window().id().clone();
++                    for bump in bumps.iter().filter(|bump| bump.id == id) {
++                        tile.wobble_bumped(bump.side, bump.at, bump.speed);
++                    }
++                }
++            }
++        }
++        back
++    }
++
+     pub fn update_render_elements(&mut self, is_active: bool) {
+         let mut insert_hint_ws_geo = None;
+         let insert_hint_ws_id = self
+diff --git a/src/layout/opening_window.rs b/src/layout/opening_window.rs
+index 5ba97a35..c7e71070 100644
+--- a/src/layout/opening_window.rs
++++ b/src/layout/opening_window.rs
+@@ -44,6 +44,10 @@ impl OpenAnimation {
+         self.anim.is_done()
+     }
+ 
++    pub fn progress(&self) -> f64 {
++        self.anim.clamped_value().clamp(0., 1.)
++    }
++
+     // We can't depend on view_rect here, because the result of window opening can be snapshot and
+     // then rendered elsewhere.
+     pub fn render(
+diff --git a/src/layout/physics.rs b/src/layout/physics.rs
+new file mode 100644
+index 00000000..f26cfe95
+--- /dev/null
++++ b/src/layout/physics.rs
+@@ -0,0 +1,411 @@
++//! What the windows of a monitor do to each other: they bump when one comes to rest against another, and when one is dragged
++//! across them.
++//!
++//! The layout's animations slow down before they arrive, so nothing would ever hit anything. That is why a pair remembers how
++//! fast the gap between the two was closing at most, and gets its bump when the gap is closed.
++
++use smithay::utils::{Logical, Rectangle};
++
++use super::wobble::Side;
++
++/// The slowest approach that counts as a bump, in pixels per second.
++const SLOWEST: f64 = 350.;
++/// This close is arrived.
++const ARRIVED: f64 = 12.;
++
++type Rect = Rectangle<f64, Logical>;
++
++/// One window, as it is to be seen now.
++#[derive(Debug, Clone)]
++pub struct Body<Id> {
++    pub id: Id,
++    /// Which workspace it is on.
++    pub place: u64,
++    pub rect: Rect,
++    pub tiled: bool,
++    pub visible: bool,
++}
++
++/// Two carriages of a row have run into each other; this is what one of them gets.
++#[derive(Debug, Clone, PartialEq)]
++pub struct Clash {
++    /// Which of the bodies.
++    pub body: usize,
++    /// How fast it goes on. They are hard: nothing bends.
++    pub speed: f64,
++}
++
++/// How much of a movement the carriages miss at first: the one that goes ahead, the next, and so on.
++const LATE: [f64; 4] = [0.10, 0.38, 0.60, 0.70];
++/// How much of their speed they keep when they run into each other.
++const BOUNCE: f64 = 0.45;
++
++#[derive(Debug, Clone, PartialEq)]
++pub struct Bump<Id> {
++    pub id: Id,
++    pub side: Side,
++    /// Where on that side, from 0 to 1.
++    pub at: f64,
++    /// To the right or down if positive.
++    pub speed: f64,
++}
++
++#[derive(Debug)]
++struct Pair<Id> {
++    /// The left or upper one, and the other.
++    ids: (Id, Id),
++    vertical: bool,
++    gap: f64,
++    /// The fastest approach so far; negative while they come closer, positive while they push each other apart.
++    fastest: f64,
++}
++
++#[derive(Debug)]
++pub struct Physics<Id> {
++    pairs: Vec<Pair<Id>>,
++    dragged: Option<Rect>,
++    last: Option<f64>,
++    /// Where they were in the last picture, from left to right.
++    were: Vec<(Id, f64)>,
++}
++
++impl<Id> Default for Physics<Id> {
++    fn default() -> Self {
++        Self {
++            pairs: Vec::new(),
++            dragged: None,
++            last: None,
++            were: Vec::new(),
++        }
++    }
++}
++
++fn span(rect: &Rect, vertical: bool) -> (f64, f64) {
++    if vertical {
++        (rect.loc.y, rect.loc.y + rect.size.h)
++    } else {
++        (rect.loc.x, rect.loc.x + rect.size.w)
++    }
++}
++
++/// The middle of what the two have in common in this direction, if that is something.
++fn contact(a: &Rect, b: &Rect, vertical: bool) -> Option<f64> {
++    let (a, b) = (span(a, vertical), span(b, vertical));
++    let (low, high) = (a.0.max(b.0), a.1.min(b.1));
++    (high - low > 24.).then_some((low + high) / 2.)
++}
++
++fn along(rect: &Rect, vertical: bool, at: f64) -> f64 {
++    let (low, high) = span(rect, vertical);
++    ((at - low) / (high - low).max(1.)).clamp(0., 1.)
++}
++
++/// The carriages whose places are next to each other, but that are now to be seen running into each other.
++/// sideways: how far each is from its place, and how fast it is going.
++pub fn clashes<Id: PartialEq>(
++    bodies: &[Body<Id>],
++    sideways: &[Option<(f64, f64)>],
++    gaps: f64,
++) -> Vec<Clash> {
++    let mut all = Vec::new();
++    for (a, left) in bodies.iter().enumerate() {
++        for (b, right) in bodies.iter().enumerate() {
++            let gap = right.rect.loc.x - (left.rect.loc.x + left.rect.size.w);
++            if a == b
++                || !(left.tiled && right.tiled && left.visible && right.visible)
++                || left.place != right.place
++                || (gap - gaps).abs() > 3.
++                || contact(&left.rect, &right.rect, true).is_none()
++            {
++                continue;
++            }
++            if sideways[a].is_none() && sideways[b].is_none() {
++                continue;
++            }
++            let (from_a, speed_a) = sideways[a].unwrap_or((0., 0.));
++            let (from_b, speed_b) = sideways[b].unwrap_or((0., 0.));
++            let nearing = speed_a - speed_b;
++            if gap + from_b - from_a > 1. || nearing < 60. {
++                continue;
++            }
++            let slow = (1. - BOUNCE) / 2.;
++            let fast = (1. + BOUNCE) / 2.;
++            all.push(Clash {
++                body: a,
++                speed: slow * speed_a + fast * speed_b,
++            });
++            all.push(Clash {
++                body: b,
++                speed: fast * speed_a + slow * speed_b,
++            });
++        }
++    }
++    all
++}
++
++impl<Id: PartialEq + Clone> Physics<Id> {
++    /// How much of its movement to the side each of them misses at first. The one that goes ahead is hardly late, the next one
++    /// more, and so on: that is what pulls the gaps apart.
++    pub fn late(&mut self, bodies: &[Body<Id>], train: f64) -> Vec<f64> {
++        let mut late = vec![0.; bodies.len()];
++        if train > 0. {
++            let step = |body: &Body<Id>| {
++                let was = self.were.iter().find(|(id, _)| *id == body.id)?.1;
++                Some(body.rect.loc.x - was).filter(|step| step.abs() > 0.5)
++            };
++            let steps: Vec<_> = bodies.iter().map(step).collect();
++            for (n, body) in bodies.iter().enumerate() {
++                let Some(step) = steps[n].filter(|_| body.tiled) else {
++                    continue;
++                };
++                // Those of its row that go the same way ahead of it.
++                let mut ahead: Vec<f64> = Vec::new();
++                for (m, other) in bodies.iter().enumerate() {
++                    let same = other.tiled && other.visible && other.place == body.place;
++                    let x = other.rect.loc.x;
++                    if same
++                        && steps[m].is_some_and(|other| other * step > 0.)
++                        && (x - body.rect.loc.x) * step.signum() > 1.
++                        && !ahead.contains(&x)
++                    {
++                        ahead.push(x);
++                    }
++                }
++                late[n] = LATE[ahead.len().min(LATE.len() - 1)] * train;
++            }
++        }
++        self.were = bodies.iter().map(|b| (b.id.clone(), b.rect.loc.x)).collect();
++        late
++    }
++
++    /// The next picture, at this time in seconds. `gaps`: how far apart tiled windows rest.
++    pub fn step(
++        &mut self,
++        now: f64,
++        bodies: &[Body<Id>],
++        dragged: Option<Rect>,
++        gaps: f64,
++    ) -> (Vec<Bump<Id>>, Vec<(Side, f64, f64)>) {
++        let mut bumps = Vec::new();
++        let mut back = Vec::new();
++
++        let passed = self.last.map_or(0., |last| now - last);
++        if self.last.is_some() && passed < 1e-5 {
++            return (bumps, back);
++        }
++        self.last = Some(now);
++        // After a pause it all begins anew.
++        let fresh = !(1e-5..0.25).contains(&passed);
++
++        // The neighbours in a row, and those in a column.
++        let old = std::mem::take(&mut self.pairs);
++        for vertical in [false, true] {
++            for a in bodies.iter().filter(|body| body.tiled) {
++                let next = bodies
++                    .iter()
++                    .filter(|b| b.tiled && b.place == a.place && b.id != a.id)
++                    .filter(|b| span(&b.rect, vertical).0 > span(&a.rect, vertical).0)
++                    .filter(|b| contact(&a.rect, &b.rect, !vertical).is_some())
++                    .min_by(|b, c| span(&b.rect, vertical).0.total_cmp(&span(&c.rect, vertical).0));
++                let Some(b) = next else { continue };
++
++                let gap = span(&b.rect, vertical).0 - span(&a.rect, vertical).1 - gaps;
++                let before = old
++                    .iter()
++                    .find(|p| p.vertical == vertical && p.ids.0 == a.id && p.ids.1 == b.id);
++                let mut fastest = 0.;
++                if let Some(before) = before.filter(|_| !fresh) {
++                    let speed = (gap - before.gap) / passed;
++                    if gap.abs() > ARRIVED {
++                        // Only while they are on the way to where they rest.
++                        if gap * speed < 0. {
++                            fastest = if before.fastest * speed > 0. {
++                                speed.signum() * speed.abs().max(before.fastest.abs())
++                            } else {
++                                speed
++                            };
++                        }
++                    } else if before.fastest.abs() > SLOWEST {
++                        let hit = (before.fastest.abs() * 0.22).min(1300.);
++                        let middle = contact(&a.rect, &b.rect, !vertical).unwrap_or(0.);
++                        let (near, far) = if vertical {
++                            (Side::Bottom, Side::Top)
++                        } else {
++                            (Side::Right, Side::Left)
++                        };
++                        // The one that has been pushed aside feels it most, or the one that is run into.
++                        let share = if before.fastest < 0. { (1., 0.7) } else { (0.4, 0.8) };
++                        bumps.push(Bump {
++                            id: a.id.clone(),
++                            side: near,
++                            at: along(&a.rect, !vertical, middle),
++                            speed: -hit * share.0,
++                        });
++                        bumps.push(Bump {
++                            id: b.id.clone(),
++                            side: far,
++                            at: along(&b.rect, !vertical, middle),
++                            speed: hit * share.1,
++                        });
++                    }
++                }
++                self.pairs.push(Pair {
++                    ids: (a.id.clone(), b.id.clone()),
++                    vertical,
++                    gap,
++                    fastest,
++                });
++            }
++        }
++
++        // The one in the hand, across all others.
++        let last = std::mem::replace(&mut self.dragged, dragged);
++        if let (Some(was), Some(is), false) = (last, dragged, fresh) {
++            for vertical in [false, true] {
++                let (was, now) = (span(&was, vertical), span(&is, vertical));
++                let speed = ((now.0 + now.1) - (was.0 + was.1)) / 2. / passed;
++                if speed.abs() < SLOWEST || (now.0 - was.0).abs() > 600. {
++                    continue;
++                }
++                // The edge that goes ahead, and the one that follows.
++                let (ahead, behind) = if speed > 0. {
++                    ((was.1, now.1), (was.0, now.0))
++                } else {
++                    ((was.0, now.0), (was.1, now.1))
++                };
++                let crosses = |edge: (f64, f64), at: f64| {
++                    if speed > 0. {
++                        edge.0 < at && at <= edge.1
++                    } else {
++                        edge.1 <= at && at < edge.0
++                    }
++                };
++                let (low, high) = if vertical {
++                    (Side::Top, Side::Bottom)
++                } else {
++                    (Side::Left, Side::Right)
++                };
++                let (facing, other) = if speed > 0. { (low, high) } else { (high, low) };
++                for body in bodies {
++                    let Some(middle) = contact(&is, &body.rect, !vertical) else {
++                        continue;
++                    };
++                    let (from, to) = span(&body.rect, vertical);
++                    let (first, last) = if speed > 0. { (from, to) } else { (to, from) };
++                    let hit = speed.signum() * (speed.abs() * 0.35).min(1000.);
++                    let at = along(&body.rect, !vertical, middle);
++                    if crosses(ahead, first) {
++                        bumps.push(Bump { id: body.id.clone(), side: facing, at, speed: hit });
++                        back.push((other, along(&is, !vertical, middle), -hit * 0.4));
++                    } else if crosses(behind, last) {
++                        // Leaving, it takes the edge along a little.
++                        bumps.push(Bump { id: body.id.clone(), side: other, at, speed: hit * 0.45 });
++                    }
++                }
++            }
++        }
++
++        (bumps, back)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use smithay::utils::Point;
++
++    use super::*;
++
++    fn body(id: u32, x: f64, y: f64) -> Body<u32> {
++        Body {
++            id,
++            place: 1,
++            rect: Rectangle::new(Point::from((x, y)), (500., 700.).into()),
++            tiled: true,
++            visible: true,
++        }
++    }
++
++    #[test]
++    fn the_carriages_are_late_one_after_the_other() {
++        let mut physics = Physics::default();
++        let row = |x: f64| [body(1, x, 0.), body(2, x + 510., 0.), body(3, x + 1020., 0.)];
++        assert_eq!(physics.late(&row(0.), 1.), [0.; 3]);
++        assert_eq!(physics.late(&row(-30.), 1.), LATE[..3]);
++        assert_eq!(physics.late(&row(10.), 1.), [LATE[2], LATE[1], LATE[0]]);
++        assert_eq!(physics.late(&row(10.), 1.), [0.; 3]);
++        assert_eq!(physics.late(&row(-30.), 0.), [0.; 3]);
++    }
++
++    #[test]
++    fn carriages_clash_only_when_they_meet() {
++        let row = [body(1, 0., 0.), body(2, 510., 0.)];
++        let none = clashes(&row, &[Some((0., 0.)), Some((40., -900.))], 10.);
++        assert_eq!(none, vec![]);
++        let both = clashes(&row, &[None, Some((-9.5, -900.))], 10.);
++        assert_eq!(both.len(), 2, "{both:?}");
++        // The one that was hit goes on, the other comes back slower.
++        assert!(both[0].speed < -600. && both[1].speed.abs() < 300.);
++        assert_eq!(clashes(&row, &[None, Some((-9.5, 900.))], 10.), vec![]);
++    }
++
++    /// The bumps while the second window comes from x to 510, the way niri lets it.
++    fn arrive(from: f64, y: f64) -> Vec<Bump<u32>> {
++        let mut physics = Physics::default();
++        let mut all = Vec::new();
++        for n in 0..120 {
++            let t = n as f64 / 120.;
++            let x = 510. + (from - 510.) * (1. + 22.4 * t) * (-22.4 * t).exp();
++            all.extend(physics.step(10. + t, &[body(1, 0., 0.), body(2, x, y)], None, 10.).0);
++        }
++        all
++    }
++
++    #[test]
++    fn closing_a_gap_bumps_once() {
++        let bumps = arrive(1100., 0.);
++        assert_eq!(bumps.len(), 2, "{bumps:?}");
++        assert_eq!((bumps[0].id, bumps[0].side), (1, Side::Right));
++        assert_eq!((bumps[1].id, bumps[1].side), (2, Side::Left));
++        assert!(bumps[0].speed < -300. && bumps[1].speed > 300. && bumps[0].at == 0.5);
++    }
++
++    #[test]
++    fn being_pushed_apart_bumps_too() {
++        let bumps = arrive(20., 0.);
++        assert_eq!(bumps.len(), 2, "{bumps:?}");
++        assert!(bumps[1].speed > 300.);
++    }
++
++    #[test]
++    fn a_little_or_past_each_other_is_nothing() {
++        assert_eq!(arrive(535., 0.), vec![]);
++        assert_eq!(arrive(1100., 900.), vec![]);
++    }
++
++    #[test]
++    fn moving_together_is_no_bump() {
++        let mut physics = Physics::default();
++        for n in 0..60 {
++            let x = n as f64 * 60.;
++            let (bumps, _) = physics.step(n as f64 / 120., &[body(1, x, 0.), body(2, x + 510., 0.)], None, 10.);
++            assert_eq!(bumps, vec![]);
++        }
++    }
++
++    #[test]
++    fn a_dragged_window_knocks_against_the_others() {
++        let mut physics = Physics::default();
++        let (mut bumps, mut back) = (Vec::new(), Vec::new());
++        for n in 0..100 {
++            let rect = Rectangle::new(Point::from((n as f64 * 20., 200.)), (300., 200.).into());
++            let (a, b) = physics.step(n as f64 / 120., &[body(1, 1000., 0.)], Some(rect), 10.);
++            bumps.extend(a);
++            back.extend(b);
++        }
++        assert_eq!(bumps.len(), 2, "{bumps:?}");
++        assert_eq!((bumps[0].side, bumps[1].side), (Side::Left, Side::Right));
++        assert!(bumps[0].speed > 500. && bumps[1].speed > 0.);
++        assert_eq!(back.len(), 1);
++        assert!(back[0].0 == Side::Right && back[0].2 < 0.);
++    }
++}
+diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+index 045722b5..b00a3eaa 100644
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -14,6 +14,7 @@ use super::closing_window::{ClosingWindow, ClosingWindowRenderElement};
+ use super::monitor::InsertPosition;
+ use super::tab_indicator::{TabIndicator, TabIndicatorRenderElement, TabInfo};
+ use super::tile::{Tile, TileRenderElement, TileRenderSnapshot};
++use super::wobble::Side;
+ use super::workspace::{InteractiveResize, ResolvedSize};
+ use super::{ConfigureIntent, HitType, InteractiveResizeData, LayoutElement, Options, RemovedTile};
+ use crate::animation::{Animation, Clock};
+@@ -1533,6 +1534,22 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+             tile_pos.x -= offset;
+         }
+ 
++        // Those that take its place: the others of its column, or the next column.
++        let next = if !removing_last {
++            Some(col_idx)
++        } else if col_idx < self.active_column_idx {
++            col_idx.checked_sub(1)
++        } else {
++            Some(col_idx + 1)
++        };
++        if let Some(col) = next.and_then(|idx| self.columns.get_mut(idx)) {
++            for tile in &mut col.tiles {
++                if tile.window().id() != window {
++                    tile.fill_gap();
++                }
++            }
++        }
++
+         self.start_close_animation_for_tile(renderer, snapshot, tile_size, tile_pos, blocker);
+     }
+ 
+@@ -1573,9 +1590,18 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+     }
+ 
+     pub fn start_open_animation(&mut self, id: &W::Id) -> bool {
+-        self.columns
+-            .iter_mut()
+-            .any(|col| col.start_open_animation(id))
++        let Some(idx) = self.columns.iter_mut().position(|col| col.start_open_animation(id)) else {
++            return false;
++        };
++        if self.columns[idx].tiles.len() == 1 {
++            if let Some(left) = idx.checked_sub(1) {
++                self.columns[left].tiles.iter_mut().for_each(|tile| tile.make_room(Side::Right));
++            }
++            if let Some(right) = self.columns.get_mut(idx + 1) {
++                right.tiles.iter_mut().for_each(|tile| tile.make_room(Side::Left));
++            }
++        }
++        true
+     }
+ 
+     pub fn focus_left(&mut self) -> bool {
+@@ -1878,7 +1904,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+             offset += prev_off - target_column.tile_offset(target_column.tiles.len() - 1);
+ 
+             let new_tile = target_column.tiles.last_mut().unwrap();
+-            new_tile.animate_move_from(offset);
++            new_tile.animate_jelly_from(offset, true);
++            for tile in &mut target_column.tiles {
++                tile.become_jelly();
++            }
+         } else {
+             // Move out of column.
+             let mut offset = source_column.render_offset();
+@@ -1910,7 +1939,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+ 
+             let new_col = &mut self.columns[target_column_idx];
+             offset += prev_off - new_col.tile_offset(0);
+-            new_col.tiles[0].animate_move_from(offset);
++            new_col.tiles[0].animate_jelly_from(offset, false);
++            for tile in &mut self.columns[target_column_idx + 1].tiles {
++                tile.become_jelly();
++            }
+         }
+     }
+ 
+@@ -1973,7 +2005,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+             offset += prev_off - target_column.tile_offset(target_column.tiles.len() - 1);
+ 
+             let new_tile = target_column.tiles.last_mut().unwrap();
+-            new_tile.animate_move_from(offset);
++            new_tile.animate_jelly_from(offset, true);
++            for tile in &mut target_column.tiles {
++                tile.become_jelly();
++            }
+         } else {
+             // Move out of column.
+             let prev_width = self.data[source_col_idx].width;
+@@ -2002,7 +2037,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+ 
+             let new_col = &mut self.columns[target_column_idx];
+             offset += prev_off - new_col.tile_offset(0);
+-            new_col.tiles[0].animate_move_from(offset);
++            new_col.tiles[0].animate_jelly_from(offset, false);
++            for tile in &mut self.columns[source_col_idx].tiles {
++                tile.become_jelly();
++            }
+         }
+     }
+ 
+@@ -2031,7 +2069,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+         offset -= target_column.render_offset();
+ 
+         let new_tile = target_column.tiles.last_mut().unwrap();
+-        new_tile.animate_move_from(offset);
++        new_tile.animate_jelly_from(offset, true);
++            for tile in &mut target_column.tiles {
++                tile.become_jelly();
++            }
+     }
+ 
+     pub fn expel_from_column(&mut self) {
+@@ -2069,7 +2110,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+ 
+         let new_col = &mut self.columns[target_col_idx];
+         offset += prev_off - new_col.tile_offset(0);
+-        new_col.tiles[0].animate_move_from(offset);
++        new_col.tiles[0].animate_jelly_from(offset, false);
++            for tile in &mut self.columns[source_col_idx].tiles {
++                tile.become_jelly();
++            }
+     }
+ 
+     pub fn swap_window_in_direction(&mut self, direction: ScrollDirection, focus: bool) {
+diff --git a/src/layout/tests/.animations.rs.pending-snap b/src/layout/tests/.animations.rs.pending-snap
+new file mode 100644
+index 00000000..804082c1
+--- /dev/null
++++ b/src/layout/tests/.animations.rs.pending-snap
+@@ -0,0 +1,209 @@
++{"run_id":"1798243575-961866351","line":790,"new":{"module_name":"niri__layout__tests__animations","snapshot_name":"clientside_height_change_during_another_y_anim","metadata":{"source":"src/layout/tests/animations.rs","assertion_line":790,"expression":"format_tiles(&layout)"},"snapshot":"100 × 100 at x:  0 y:  0\n200 × 200 at x: 84 y: 27"},"old":{"module_name":"niri__layout__tests__animations","metadata":{},"snapshot":"100 × 100 at x:  0 y:  0\n200 × 200 at x: 80 y: 20"}}
++{"run_id":"1798243575-961866351","line":469,"new":{"module_name":"niri__layout__tests__animations","snapshot_name":"height_resize_and_cancel_during_another_y_anim-3","metadata":{"source":"src/layout/tests/animations.rs","assertion_line":469,"expression":"format_tiles(&layout)"},"snapshot":"100 × 100 at x:  0 y:  0\n200 × 200 at x: 61 y: 67"},"old":{"module_name":"niri__layout__tests__animations","metadata":{},"snapshot":"100 × 100 at x:  0 y:  0\n200 × 200 at x: 50 y: 50"}}
++{"run_id":"1798243575-961866351","line":606,"new":{"module_name":"niri__layout__tests__animations","snapshot_name":"height_resize_before_another_y_anim_then_back-3","metadata":{"source":"src/layout/tests/animations.rs","assertion_line":606,"expression":"format_tiles(&layout)"},"snapshot":"100 × 180 at x:  0 y:  0\n200 × 200 at x: 53 y:161"},"old":{"module_name":"niri__layout__tests__animations","metadata":{},"snapshot":"100 × 180 at x:  0 y:  0\n200 × 200 at x: 40 y:120"}}
++{"run_id":"1798243575-961866351","line":719,"new":{"module_name":"niri__layout__tests__animations","snapshot_name":"height_resize_before_another_y_anim_then_cancel-3","metadata":{"source":"src/layout/tests/animations.rs","assertion_line":719,"expression":"format_tiles(&layout)"},"snapshot":"100 × 104 at x:  0 y:  0\n200 × 200 at x: 98 y:  5"},"old":{"module_name":"niri__layout__tests__animations","metadata":{},"snapshot":"100 × 104 at x:  0 y:  0\n200 × 200 at x: 98 y:  4"}}
++{"run_id":"1798243575-961866351","line":336,"new":{"module_name":"niri__layout__tests__animations","snapshot_name":"height_resize_and_back_during_another_y_anim-3","metadata":{"source":"src/layout/tests/animations.rs","assertion_line":336,"expression":"format_tiles(&layout)"},"snapshot":"100 × 100 at x:  0 y:  0\n200 × 200 at x: 61 y: 67"},"old":{"module_name":"niri__layout__tests__animations","metadata":{},"snapshot":"100 × 100 at x:  0 y:  0\n200 × 200 at x: 50 y: 50"}}
++{"run_id":"1798243665-709616797","line":92,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":946,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":790,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1274,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":121,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1036,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":586,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":701,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":866,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":101,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":227,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":451,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":971,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1203,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":110,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":807,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":318,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1236,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1061,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":139,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1156,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":996,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":816,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":710,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":875,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1243,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1210,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":595,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1005,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":327,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1086,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":460,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":252,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1250,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":719,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":886,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":336,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1169,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1217,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":150,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1095,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":606,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":469,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1176,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":359,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":277,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":1183,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":914,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":743,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":286,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":369,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":175,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":752,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":495,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":629,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":392,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":198,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":637,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":520,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":645,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":207,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":530,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":400,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":654,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":216,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":539,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":410,"new":null,"old":null}
++{"run_id":"1798243665-709616797","line":419,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":227,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":150,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1156,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":318,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":586,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":121,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":866,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":451,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1169,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":790,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1274,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":327,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":595,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1176,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":92,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":175,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":252,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1183,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":875,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":460,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":336,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":139,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":606,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":101,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":198,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":701,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":886,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":946,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":277,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":469,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1036,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":207,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1203,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":110,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1236,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":914,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":807,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":286,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":495,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":629,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1061,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":359,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":971,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":216,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1243,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":710,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1210,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":816,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1250,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":369,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":637,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":645,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":392,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":719,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1086,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1217,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":520,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":400,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1095,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":996,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":654,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":530,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":410,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":743,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":1005,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":419,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":539,"new":null,"old":null}
++{"run_id":"1798243878-66038538","line":752,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":121,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":150,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":318,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":701,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":451,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":227,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":790,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1274,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":327,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":586,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":710,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":336,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":866,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":139,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":946,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":460,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1036,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1156,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1203,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":719,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":92,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":807,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":359,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":252,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1236,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":595,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":469,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":369,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":816,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1210,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":101,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":971,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":743,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":875,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1243,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":606,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":752,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1217,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":110,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1169,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":392,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":277,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":175,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1250,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":996,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":886,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1061,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":400,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1176,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":495,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1005,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":286,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":410,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1183,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":419,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":629,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":520,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":198,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":914,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":637,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1086,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":530,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":645,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":207,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":654,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":1095,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":539,"new":null,"old":null}
++{"run_id":"1798247159-945953372","line":216,"new":null,"old":null}
+diff --git a/src/layout/tile.rs b/src/layout/tile.rs
+index 2ff84fa2..57153c68 100644
+--- a/src/layout/tile.rs
++++ b/src/layout/tile.rs
+@@ -1,6 +1,8 @@
+ use core::f64;
+ use std::rc::Rc;
++use std::time::Duration;
+ 
++use niri_config::animations::Kind as MoveKind;
+ use niri_config::utils::MergeWith as _;
+ use niri_config::{Color, CornerRadius, GradientInterpolation};
+ use niri_ipc::WindowLayout;
+@@ -11,6 +13,7 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
+ use super::focus_ring::{FocusRing, FocusRingRenderElement};
+ use super::opening_window::{OpenAnimation, OpeningWindowRenderElement};
+ use super::shadow::Shadow;
++use super::wobble::{strengths, Side, Wobble};
+ use super::{
+     HitType, LayoutElement, LayoutElementRenderElement, LayoutElementRenderSnapshot, Options,
+     SizeFrac, RESIZE_ANIMATION_THRESHOLD,
+@@ -32,7 +35,7 @@ use crate::render_helpers::xray::{Xray, XrayPos};
+ use crate::render_helpers::{RenderCtx, RenderTarget};
+ use crate::utils::transaction::Transaction;
+ use crate::utils::{
+-    baba_is_float_offset, round_logical_in_physical, round_logical_in_physical_max1,
++    baba_is_float_offset, round_logical_in_physical, round_logical_in_physical_max1, ResizeEdge,
+ };
+ 
+ /// Toplevel window with decorations.
+@@ -96,6 +99,15 @@ pub struct Tile<W: LayoutElement> {
+     /// The animation of the tile's opacity.
+     pub(super) alpha_animation: Option<AlphaAnimation>,
+ 
++    /// The swinging of a window that is moving or has just moved.
++    wobble: Option<Wobble>,
++
++    /// Since when it is jelly: it goes into a column or comes out of one, or makes room for one that does.
++    jelly: Option<Duration>,
++
++    /// When and where on the screen it was last seen, and how large.
++    seen: Option<(Duration, Point<f64, Logical>, Size<f64, Logical>)>,
++
+     /// Offset during the initial interactive move rubberband.
+     pub(super) interactive_move_offset: Point<f64, Logical>,
+ 
+@@ -207,9 +219,12 @@ impl<W: LayoutElement> Tile<W> {
+             floating_preset_height_idx: None,
+             open_animation: None,
+             resize_animation: None,
++            jelly: None,
+             move_x_animation: None,
+             move_y_animation: None,
+             alpha_animation: None,
++            wobble: None,
++            seen: None,
+             interactive_move_offset: Point::from((0., 0.)),
+             unmap_snapshot: None,
+             rounded_corner_damage: Default::default(),
+@@ -447,10 +462,161 @@ impl<W: LayoutElement> Tile<W> {
+                 self.alpha_animation = None;
+             }
+         }
++
++        // The program may take a while until it has its new size.
++        let now = self.clock.now();
++        self.jelly = self.jelly.filter(|since| now.saturating_sub(*since) < Duration::from_millis(450));
++        if self.jelly.is_none() && self.wobble.as_ref().is_some_and(Wobble::is_done) {
++            self.wobble = None;
++        }
++    }
++
++    fn can_wobble(&self) -> bool {
++        !self.clock.should_complete_instantly() && !self.options.animations.off
++    }
++
++    /// The pointer has grabbed the window at this point, given from 0 to 1.
++    pub(super) fn wobble_grabbed(&mut self, at: (f64, f64)) {
++        let before = self.wobble.take();
++        self.wobble = self.can_wobble().then(|| Wobble::grabbed(at)).flatten().map(|w| w.after(before));
++    }
++
++    pub(super) fn wobble_resized(&mut self, edges: ResizeEdge) {
++        let before = self.wobble.take();
++        self.wobble = self.can_wobble().then(|| Wobble::resized(edges)).flatten().map(|w| w.after(before));
++    }
++
++    /// Let go of the window. elsewhere: from now on its position is counted from another place.
++    pub(super) fn wobble_released(&mut self, elsewhere: bool) {
++        if elsewhere {
++            self.seen = None;
++        }
++        if let Some(wobble) = &mut self.wobble {
++            wobble.release();
++        }
++    }
++
++    /// It has one, unless it fills the screen.
++    fn standing(&mut self) -> Option<&mut Wobble> {
++        if self.wobble.is_none() && self.can_wobble() && !self.sizing_mode.is_fullscreen() {
++            self.wobble = Wobble::standing();
++        }
++        self.wobble.as_mut()
++    }
++
++    /// It goes into a column or comes out of one, or makes room for one that does.
++    pub(super) fn become_jelly(&mut self) {
++        let strength = strengths().jelly;
++        if strength > 0. && self.can_wobble() && !self.sizing_mode.is_fullscreen() {
++            self.jelly = Some(self.clock.now());
++            self.wobble = Wobble::jelly(self.wobble.take(), strength);
++        }
++    }
++
++    /// The same, for the one that moves by this much. into: first it gets out of the way of the others and then goes in between
++    /// them; otherwise it first goes out and then takes its new size.
++    pub(super) fn animate_jelly_from(&mut self, from: Point<f64, Logical>, into: bool) {
++        self.become_jelly();
++        if self.jelly.is_none() {
++            self.animate_move_from(from);
++            return;
++        }
++        let with = |factor: f64| {
++            let mut config = self.options.animations.window_movement.0;
++            match &mut config.kind {
++                MoveKind::Spring(spring) => spring.stiffness = (f64::from(spring.stiffness) * factor) as u32,
++                MoveKind::Easing(easing) => {
++                    easing.duration_ms = (f64::from(easing.duration_ms) / factor.sqrt()) as u32
++                }
++            }
++            config
++        };
++        let (first, then) = (with(2.2), with(0.45));
++        let (x, y) = if into { (then, first) } else { (first, then) };
++        self.animate_move_x_from_with_config(from.x, x);
++        self.animate_move_y_from_with_config(from.y, y);
++    }
++
++    fn is_jelly(&self) -> bool {
++        self.wobble.as_ref().is_some_and(Wobble::is_jelly)
++    }
++
++    /// Something has hit this side of the window, `at` from 0 to 1 along it.
++    pub(super) fn wobble_bumped(&mut self, side: Side, at: f64, speed: f64) {
++        let strength = strengths().bump;
++        if strength == 0. || self.is_jelly() {
++            return;
++        }
++        if let Some(wobble) = self.standing() {
++            wobble.bump(side, at, speed * strength);
++        }
++    }
++
++    /// The whole window is pushed.
++    pub(super) fn wobble_pushed(&mut self, speed: [f64; 2]) {
++        let strength = strengths().bump;
++        if strength == 0. || self.is_jelly() {
++            return;
++        }
++        if let Some(wobble) = self.standing() {
++            wobble.push(speed.map(|v| v * strength));
++        }
++    }
++
++    /// How far to the side of its place it is to be seen, and how fast it is going there; nothing while it is in the hand.
++    pub(super) fn wobble_sideways(&self) -> Option<(f64, f64)> {
++        let wobble = self.wobble.as_ref();
++        wobble.filter(|wobble| !wobble.is_calm() && !wobble.is_held_by_hand()).map(Wobble::sideways)
++    }
++
++    /// It has run into its neighbour, and goes on at this speed.
++    pub(super) fn wobble_clash(&mut self, speed: f64) {
++        if self.is_jelly() {
++            return;
++        }
++        if let Some(wobble) = self.standing() {
++            wobble.set_sideways_speed(speed);
++        }
++    }
++
++    /// Where on the screen it is in this picture. visible: can it be seen? elsewhere: this is no movement. late: how much of a
++    /// movement to the side it misses at first, as one of the carriages of a row.
++    pub(super) fn wobble_seen(
++        &mut self,
++        pos: Point<f64, Logical>,
++        visible: bool,
++        elsewhere: bool,
++        late: f64,
++    ) {
++        let now = self.clock.now();
++        let size = self.animated_tile_size();
++        let Some((then, last_pos, last_size)) = self.seen else {
++            self.seen = Some((now, pos, size));
++            return;
++        };
++        let passed = now.saturating_sub(then).as_secs_f64();
++        if passed < 1e-5 {
++            return;
++        }
++        self.seen = Some((now, pos, size));
++
++        let mut moved = [pos.x - last_pos.x, pos.y - last_pos.y];
++        let grown = [size.w - last_size.w, size.h - last_size.h];
++        let far = moved[0].hypot(moved[1]);
++        if elsewhere || far > 1200. {
++            moved = [0., 0.];
++        } else if self.wobble.is_none() && visible && far > 0.8 && passed < 0.25 {
++            self.standing();
++        }
++        if let Some(wobble) = &mut self.wobble {
++            wobble.update(passed, late, moved, grown, size);
++        }
+     }
+ 
+     pub fn are_animations_ongoing(&self) -> bool {
+-        self.are_transitions_ongoing() || self.window.rules().baba_is_float == Some(true)
++        self.are_transitions_ongoing()
++            || self.window.rules().baba_is_float == Some(true)
++            || self.wobble.as_ref().is_some_and(|wobble| !wobble.is_calm())
+     }
+ 
+     pub fn are_transitions_ongoing(&self) -> bool {
+@@ -584,6 +750,32 @@ impl<W: LayoutElement> Tile<W> {
+             0.,
+             self.options.animations.window_open.anim,
+         )));
++
++        let strength = strengths().swell;
++        if strength > 0. && self.can_wobble() && !self.sizing_mode.is_fullscreen() {
++            self.jelly = Some(self.clock.now());
++            self.wobble = Wobble::swelling(self.animated_tile_size(), strength);
++        }
++    }
++
++    /// A new window swells next to it, on this side.
++    pub(super) fn make_room(&mut self, side: Side) {
++        let strength = strengths().swell;
++        if strength > 0. && !self.is_jelly() {
++            if let Some(wobble) = self.standing() {
++                let speed = if side == Side::Left { 260. } else { -260. };
++                wobble.bump(side, 0.5, speed * strength);
++            }
++        }
++    }
++
++    /// A window next to it has gone, and it takes its place.
++    pub(super) fn fill_gap(&mut self) {
++        let strength = strengths().swell * 0.4;
++        if strength > 0. && self.can_wobble() && !self.sizing_mode.is_fullscreen() {
++            self.jelly = Some(self.clock.now());
++            self.wobble = Wobble::jelly(self.wobble.take(), strength);
++        }
+     }
+ 
+     pub fn resize_animation(&self) -> Option<&Animation> {
+@@ -1180,6 +1372,7 @@ impl<W: LayoutElement> Tile<W> {
+                             radius,
+                             clip_to_geometry,
+                             win_alpha,
++                            self.is_jelly(),
+                         );
+ 
+                         // We're drawing the resize shader, not the offscreen directly.
+@@ -1382,7 +1575,15 @@ impl<W: LayoutElement> Tile<W> {
+         let mut pushed = false;
+         self.window().set_offscreen_data(None);
+ 
+-        if let Some(open) = &self.open_animation {
++        let mut location = location;
++        let mut swinging = self.wobble.as_ref().filter(|wobble| !wobble.is_calm());
++        if self.open_animation.is_none() {
++            if let Some(away) = swinging.and_then(Wobble::flat) {
++                location += away.to_physical_precise_round(scale).to_logical(scale);
++                swinging = None;
++            }
++        }
++        if let Some(open) = self.open_animation.as_ref().filter(|_| swinging.is_none()) {
+             let mut ctx = ctx.as_gles();
+             let mut elements = Vec::new();
+             self.render_inner(
+@@ -1409,6 +1610,31 @@ impl<W: LayoutElement> Tile<W> {
+                     warn!("error rendering window opening animation: {err:?}");
+                 }
+             }
++        } else if let Some(wobble) = swinging {
++            // A window that is swelling appears on the way.
++            let tile_alpha = self
++                .open_animation
++                .as_ref()
++                .map_or(tile_alpha, |open| tile_alpha * (open.progress() * 1.8).min(1.) as f32);
++            let mut ctx = ctx.as_gles();
++            let mut elements = Vec::new();
++            self.render_inner(
++                ctx.r(),
++                Point::new(0., 0.),
++                xray_pos,
++                focus_ring,
++                &mut |elem| elements.push(elem),
++            );
++            match wobble.render(ctx.renderer, &elements, location, scale, tile_alpha) {
++                Ok((elem, data)) => {
++                    self.window().set_offscreen_data(Some(data));
++                    push(elem.into());
++                    pushed = true;
++                }
++                Err(err) => {
++                    warn!("error rendering a swinging window: {err:?}");
++                }
++            }
+         } else if let Some(alpha) = &self.alpha_animation {
+             let mut ctx = ctx.as_gles();
+             let mut elements = Vec::new();
+diff --git a/src/layout/wobble.rs b/src/layout/wobble.rs
+new file mode 100644
+index 00000000..63c147a7
+--- /dev/null
++++ b/src/layout/wobble.rs
+@@ -0,0 +1,802 @@
++//! Windows with a body. One that is dragged is a piece of cloth, held where the pointer has grabbed it. All others stay flat
++//! while their row moves, but each is a little late, like the carriages of a train, and they run into each other when it
++//! stops (`physics.rs`); they stretch when the workspace moves up or down; and they are dented where something hits them.
++//!
++//! Sixteen points, 4 by 4, each with the distance it is away from where it belongs. They span a Bézier surface, along which
++//! `wobble.frag` draws the window. A tile only has one of these from when it begins to move until it hangs still again;
++//! otherwise it is drawn the ordinary way.
++
++use std::cell::Cell;
++use std::collections::HashMap;
++use std::rc::Rc;
++use std::time::Instant;
++
++use anyhow::Context as _;
++use glam::{Mat3, Vec2};
++use smithay::backend::renderer::element::{Element as _, Kind, RenderElement};
++use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture, Uniform};
++use smithay::backend::renderer::Texture as _;
++use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
++
++use super::opening_window::OpeningWindowRenderElement;
++use crate::render_helpers::offscreen::{OffscreenBuffer, OffscreenData};
++use crate::render_helpers::shader_element::ShaderRenderElement;
++use crate::render_helpers::shaders::{mat3_uniform, ProgramType, Shaders};
++use crate::utils::ResizeEdge;
++
++const N: usize = 4;
++type Vec2d = [f64; 2];
++
++/// How firmly neighbouring points pull at each other, and the hand at the points it holds.
++const NEIGHBOUR: f64 = 70.;
++const GRABBED: f64 = 1500.;
++/// How far around the grabbed point the hand holds the cloth, in shorter sides of the window.
++const HAND: f64 = 0.30;
++/// The longest step of the simulation, in seconds.
++const STEP: f64 = 0.002;
++/// The window as a whole gives way and comes back: how fast it swings, how soon that ends, and how far it goes at most.
++const NUDGE: (f64, f64) = (18., 0.45);
++const NUDGE_FARTHEST: f64 = 80.;
++
++/// How a window behaves, by what holds it.
++#[derive(Debug, Clone, Copy)]
++struct Feel {
++    /// The springs that pull the points back, while it is held and when it has been let go.
++    held: f64,
++    free: f64,
++    air: f64,
++    /// How much of the movement its inertia feels.
++    inertia: f64,
++}
++
++const DRAGGED: Feel = Feel { held: 45., free: 170., air: 7., inertia: 1. };
++const RESIZED: Feel = Feel { held: 260., free: 170., air: 7., inertia: 1. };
++const STANDING: Feel = Feel { held: 240., free: 240., air: 17., inertia: 0.45 };
++/// A window that goes into a column or comes out of one, and those that make room for it.
++const JELLY: Feel = Feel { held: 220., free: 220., air: 10., inertia: 0.60 };
++/// A new window that swells into its place: it goes a little beyond it, once.
++const SWELLING: Feel = Feel { held: 400., free: 400., air: 23., inertia: 0. };
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++enum Held {
++    /// By the pointer.
++    Point,
++    /// By the edges opposite to those that are being dragged.
++    Edges,
++    /// By nothing, but its upper edge is where it belongs.
++    Not,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum Side {
++    Left,
++    Right,
++    Top,
++    Bottom,
++}
++
++/// From archipel's settings, 1 as designed and 0 switched off: the cloth in the hand, the carriages of a row, the stretching
++/// with the workspace, and everything that bumps and falls.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Strengths {
++    pub drag: f64,
++    pub train: f64,
++    pub stretch: f64,
++    pub bump: f64,
++    pub jelly: f64,
++    pub swell: f64,
++}
++
++/// `~/.local/state/archipel/wobble`: one number in percent for dragging, stretching and bumping, or lines such as `train 60`.
++/// The carriages are off unless they are asked for.
++fn parse_strengths(text: &str) -> Strengths {
++    let percent = |word: &str| {
++        let n = word.parse::<f64>().ok().filter(|n| n.is_finite())?;
++        Some((n / 100.).clamp(0., 2.))
++    };
++    let mut all = Strengths { drag: 1., train: 0., stretch: 1., bump: 1., jelly: 1., swell: 1. };
++    for line in text.lines() {
++        let mut words = line.split_whitespace();
++        match (words.next(), words.next().and_then(percent)) {
++            (Some("drag"), Some(n)) => all.drag = n,
++            (Some("train"), Some(n)) => all.train = n,
++            (Some("stretch"), Some(n)) => all.stretch = n,
++            (Some("bump"), Some(n)) => all.bump = n,
++            (Some("jelly"), Some(n)) => all.jelly = n,
++            (Some("swell"), Some(n)) => all.swell = n,
++            (Some(word), None) => {
++                if let Some(n) = percent(word) {
++                    all = Strengths { drag: n, stretch: n, bump: n, jelly: n, swell: n, ..all };
++                }
++            }
++            _ => (),
++        }
++    }
++    all
++}
++
++pub fn strengths() -> Strengths {
++    if cfg!(test) {
++        // niri's own tests look at the exact course of its movements.
++        return Strengths { jelly: 0., swell: 0., ..parse_strengths("") };
++    }
++    thread_local! {
++        static LAST: Cell<Option<(Instant, Strengths)>> = const { Cell::new(None) };
++    }
++    if let Some((at, all)) = LAST.get() {
++        if at.elapsed().as_millis() < 1000 {
++            return all;
++        }
++    }
++    let path = std::env::var_os("XDG_STATE_HOME")
++        .map(std::path::PathBuf::from)
++        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/state")));
++    let text = path.and_then(|p| std::fs::read_to_string(p.join("archipel/wobble")).ok());
++    let all = parse_strengths(text.as_deref().unwrap_or(""));
++    LAST.set(Some((Instant::now(), all)));
++    all
++}
++
++#[derive(Debug)]
++pub struct Wobble {
++    held_by: Held,
++    feel: Feel,
++    /// Where it is held, from 0 to 1 in both directions.
++    grab: Vec2d,
++    holding: bool,
++    /// `holding`, but gradually.
++    held: f64,
++    /// How firmly each point is held.
++    hold: Option<[f64; N * N]>,
++    away: [Vec2d; N * N],
++    speed: [Vec2d; N * N],
++    /// How far the whole window has given way.
++    nudge: Vec2d,
++    nudge_speed: Vec2d,
++    size: Size<f64, Logical>,
++    strength: f64,
++    calm: bool,
++    jelly: bool,
++    swelling: bool,
++    buffer: OffscreenBuffer,
++}
++
++fn bernstein(t: f64) -> [f64; N] {
++    let s = 1. - t;
++    [s * s * s, 3. * t * s * s, 3. * t * t * s, t * t * t]
++}
++
++impl Wobble {
++    /// The window has been grabbed at this point, given from 0 to 1.
++    pub fn grabbed(at: (f64, f64)) -> Option<Self> {
++        let grab = [at.0.clamp(0., 1.), at.1.clamp(0., 1.)];
++        Self::new(Held::Point, DRAGGED, grab, strengths().drag)
++    }
++
++    /// The window is being resized by these edges: the opposite ones stay where they are.
++    pub fn resized(edges: ResizeEdge) -> Option<Self> {
++        let side = |low: ResizeEdge, high: ResizeEdge| {
++            if edges.intersects(high) {
++                0.
++            } else if edges.intersects(low) {
++                1.
++            } else {
++                0.5
++            }
++        };
++        let grab = [
++            side(ResizeEdge::LEFT, ResizeEdge::RIGHT),
++            side(ResizeEdge::TOP, ResizeEdge::BOTTOM),
++        ];
++        Self::new(Held::Edges, RESIZED, grab, strengths().drag)
++    }
++
++    /// It stands in its place while everything around it moves too.
++    pub fn standing() -> Option<Self> {
++        let all = strengths();
++        if [all.train, all.stretch, all.bump] == [0.; 3] {
++            return None;
++        }
++        let mut wobble = Self::new(Held::Not, STANDING, [0.5, 0.], 1.)?;
++        wobble.feel.inertia *= all.stretch;
++        Some(wobble)
++    }
++
++    /// It is jelly from now on, until it lies still.
++    pub fn jelly(before: Option<Self>, strength: f64) -> Option<Self> {
++        let mut wobble = Self::new(Held::Not, JELLY, [0.5, 0.5], 1.)?.after(before);
++        wobble.feel.inertia *= strength;
++        wobble.jelly = true;
++        Some(wobble)
++    }
++
++    /// A new window of this size, still small, about to swell into its place.
++    pub fn swelling(size: Size<f64, Logical>, strength: f64) -> Option<Self> {
++        let mut wobble = Self::new(Held::Not, SWELLING, [0.5, 0.5], 1.)?;
++        wobble.jelly = true;
++        wobble.swelling = true;
++        wobble.size = size;
++        wobble.away = Self::gathered(size, 0.21 * strength, 0.30 * strength);
++        wobble.calm = false;
++        Some(wobble)
++    }
++
++    /// The surface drawn together around its middle: by this part of the way in the middle of the edges, and at the corners.
++    fn gathered(size: Size<f64, Logical>, edges: f64, corners: f64) -> [Vec2d; N * N] {
++        std::array::from_fn(|i| {
++            let (x, y) = (Self::place(i).0 - 0.5, Self::place(i).1 - 0.5);
++            // 0 in the middle of an edge, 1 at a corner.
++            let corner = (2. * x.abs().min(y.abs())).clamp(1. / 3., 1.) * 1.5 - 0.5;
++            let part = (edges + (corners - edges) * corner).min(0.95);
++            [-x * size.w * part, -y * size.h * part]
++        })
++    }
++
++    pub fn is_jelly(&self) -> bool {
++        self.jelly
++    }
++
++    fn new(held_by: Held, feel: Feel, grab: Vec2d, strength: f64) -> Option<Self> {
++        (strength > 0.).then(|| Self {
++            held_by,
++            feel,
++            grab,
++            holding: true,
++            held: 1.,
++            hold: None,
++            away: Default::default(),
++            speed: Default::default(),
++            nudge: [0., 0.],
++            nudge_speed: [0., 0.],
++            size: Size::default(),
++            strength,
++            calm: true,
++            jelly: false,
++            swelling: false,
++            buffer: OffscreenBuffer::default(),
++        })
++    }
++
++    /// Go on with the movement of another one.
++    pub fn after(mut self, other: Option<Self>) -> Self {
++        if let Some(other) = other {
++            self.away = other.away;
++            self.speed = other.speed;
++            self.nudge = other.nudge;
++            self.nudge_speed = other.nudge_speed;
++            self.size = other.size;
++            self.calm = other.calm;
++        }
++        self
++    }
++
++    /// Let go. From now on it swings until it hangs still.
++    pub fn release(&mut self) {
++        self.holding = false;
++        self.calm = false;
++    }
++
++    /// Something has hit this side of it, `at` from 0 to 1 along the side, with this speed: to the right or down if positive.
++    pub fn bump(&mut self, side: Side, at: f64, speed: f64) {
++        let axis = matches!(side, Side::Top | Side::Bottom) as usize;
++        for i in 0..N * N {
++            let (u, v) = Self::place(i);
++            let (away, along) = match side {
++                Side::Left => (u, v),
++                Side::Right => (1. - u, v),
++                Side::Top => (v, u),
++                Side::Bottom => (1. - v, u),
++            };
++            let weight = (-(away / 0.42).powi(2) - ((along - at) / 0.6).powi(2)).exp();
++            self.speed[i][axis] += weight * speed;
++        }
++        let mut whole = [0., 0.];
++        whole[axis] = speed * 0.35;
++        self.push(whole);
++    }
++
++    /// The whole window gets this speed.
++    pub fn push(&mut self, speed: Vec2d) {
++        self.nudge_speed[0] += speed[0];
++        self.nudge_speed[1] += speed[1];
++        self.calm = false;
++    }
++
++    /// How far to the side the whole window is to be seen, and how fast it is going there.
++    pub fn sideways(&self) -> (f64, f64) {
++        let far = Self::nudged(self.nudge[0]);
++        (far, self.nudge_speed[0] * Self::nudge_slope(far))
++    }
++
++    pub fn set_sideways_speed(&mut self, speed: f64) {
++        self.nudge_speed[0] = speed / Self::nudge_slope(Self::nudged(self.nudge[0]));
++        self.calm = false;
++    }
++
++    /// The farther away, the harder it gets.
++    fn nudged(away: f64) -> f64 {
++        NUDGE_FARTHEST * (away / NUDGE_FARTHEST).tanh()
++    }
++
++    fn nudge_slope(far: f64) -> f64 {
++        (1. - (far / NUDGE_FARTHEST).powi(2)).max(0.2)
++    }
++
++    /// If it is only away from its place, but flat: how far. Then it can be drawn there the ordinary way.
++    pub fn flat(&self) -> Option<Point<f64, Logical>> {
++        let flat = self.held_by == Held::Not && self.away.iter().all(|p| p[0].hypot(p[1]) < 0.3);
++        flat.then(|| Point::from((Self::nudged(self.nudge[0]), Self::nudged(self.nudge[1]))))
++    }
++
++    pub fn is_calm(&self) -> bool {
++        self.calm
++    }
++
++    pub fn is_held_by_hand(&self) -> bool {
++        self.holding && self.held_by != Held::Not
++    }
++
++    pub fn is_done(&self) -> bool {
++        self.calm && (!self.holding || self.held_by == Held::Not)
++    }
++
++    /// The next picture: since the last one, `passed` seconds ago, the tile has moved and grown by this much. late: how much
++    /// of a movement to the side it misses at first.
++    pub fn update(
++        &mut self,
++        passed: f64,
++        late: f64,
++        mut moved: Vec2d,
++        grown: Vec2d,
++        size: Size<f64, Logical>,
++    ) {
++        self.size = size;
++        if size.w < 1. || size.h < 1. || passed <= 0. {
++            return;
++        }
++
++        let resizing = self.held_by == Held::Edges;
++        if self.held_by == Held::Point {
++            // What counts is how far the held point has gone, not that the window has another size now.
++            moved[0] += self.grab[0] * grown[0];
++            moved[1] += self.grab[1] * grown[1];
++        }
++        let changed = |v: Vec2d| v[0].abs() > 0.01 || v[1].abs() > 0.01;
++        if self.calm && !changed(moved) && !((resizing || self.jelly) && changed(grown)) {
++            return;
++        }
++        let standing = self.held_by == Held::Not;
++        let late = if standing && !self.jelly { late * moved[0] } else { 0. };
++        let inertia = self.feel.inertia;
++        moved = moved.map(|v| v * inertia);
++
++        // While nothing moved there were no pictures; that time does not count.
++        let passed = if self.calm { passed.min(1. / 60.) } else { passed.min(0.05) };
++        self.calm = false;
++
++        let steps = (passed / STEP).ceil().max(1.);
++        let h = passed / steps;
++        let hold = *self.hold.get_or_insert_with(|| Self::hold(self.held_by, self.grab, size));
++        let shift: [Vec2d; N * N] = std::array::from_fn(|i| {
++            if resizing {
++                let (u, v) = Self::place(i);
++                [(moved[0] + u * grown[0]) / steps, (moved[1] + v * grown[1]) / steps]
++            } else if self.jelly {
++                // The side that goes ahead is hardly late, the one behind it much more: it gets longer on the way, and short
++                // and thick when it arrives. A side that is pushed in or let out comes later too.
++                let (u, v) = Self::place(i);
++                // The middle is a little ahead of the corners.
++                let round = |across: f64| 0.8 + 0.5 * (2. * across - 1.).powi(2);
++                let late = |moved: f64, at: f64, across: f64, grown: f64| {
++                    let behind = if moved > 0. { 1. - at } else { at };
++                    (moved * (0.15 + 0.85 * behind) * round(across) + grown * inertia * at * round(across))
++                        / steps
++                };
++                [late(moved[0], u, v, grown[0]), late(moved[1], v, u, grown[1])]
++            } else if standing {
++                // Flat to the side; up and down the lower edge is what comes later.
++                [0., moved[1] * Self::place(i).1 / steps]
++            } else {
++                [moved[0] / steps, moved[1] / steps]
++            }
++        });
++
++        let feel = self.feel;
++        for _ in 0..steps as usize {
++            let target = if self.holding { 1. } else { 0. };
++            self.held += (target - self.held) * (h / 0.05).min(1.);
++
++            // The cloth follows also when the hand is knocked aside.
++            self.nudge[0] -= late / steps;
++            let mut whole = [0., 0.];
++            for a in 0..2 {
++                let (omega, zeta) = NUDGE;
++                let pull = -omega * omega * self.nudge[a] - 2. * zeta * omega * self.nudge_speed[a];
++                self.nudge_speed[a] += pull * h;
++                let step = self.nudge_speed[a] * h;
++                self.nudge[a] += step;
++                whole[a] = if standing { 0. } else { step };
++            }
++
++            let before = self.away;
++            for i in 0..N * N {
++                let (col, row) = (i % N, i / N);
++                let spring = feel.free + (feel.held + GRABBED * hold[i] - feel.free) * self.held;
++                for a in 0..2 {
++                    let mut force = -spring * before[i][a] - feel.air * self.speed[i][a];
++                    let mut pull = |j: usize| force += NEIGHBOUR * (before[j][a] - before[i][a]);
++                    if col > 0 {
++                        pull(i - 1);
++                    }
++                    if col + 1 < N {
++                        pull(i + 1);
++                    }
++                    if row > 0 {
++                        pull(i - N);
++                    }
++                    if row + 1 < N {
++                        pull(i + N);
++                    }
++                    self.speed[i][a] += force * h;
++                    self.away[i][a] += self.speed[i][a] * h - shift[i][a] - whole[a];
++                }
++            }
++        }
++
++        let still = |v: &[Vec2d; N * N], most: f64| v.iter().all(|v| v[0].hypot(v[1]) < most);
++        let length = |v: Vec2d| v[0].hypot(v[1]);
++        if still(&self.away, 0.4)
++            && still(&self.speed, 8.)
++            && length(self.nudge) < 0.3
++            && length(self.nudge_speed) < 6.
++        {
++            self.away = Default::default();
++            self.speed = Default::default();
++            self.nudge = [0., 0.];
++            self.nudge_speed = [0., 0.];
++            self.calm = true;
++        }
++    }
++
++    /// Where a point belongs, from 0 to 1.
++    fn place(i: usize) -> (f64, f64) {
++        ((i % N) as f64 / (N - 1) as f64, (i / N) as f64 / (N - 1) as f64)
++    }
++
++    fn hold(held_by: Held, grab: Vec2d, size: Size<f64, Logical>) -> [f64; N * N] {
++        if held_by == Held::Not {
++            return [0.; N * N];
++        }
++        let resizing = held_by == Held::Edges;
++        let short = f64::min(size.w, size.h);
++        std::array::from_fn(|i| {
++            let (u, v) = Self::place(i);
++            let mut x = (u - grab[0]) * size.w / short;
++            let mut y = (v - grab[1]) * size.h / short;
++            if resizing {
++                // The middle stands for "not resized in this direction": then the whole edge is held.
++                x = if grab[0] == 0.5 { 0. } else { x };
++                y = if grab[1] == 0.5 { 0. } else { y };
++            }
++            (-(x * x + y * y) / (2. * HAND * HAND)).exp()
++        })
++    }
++
++    /// The points of the surface, in logical pixels from where they belong.
++    fn surface(&self) -> [Vec2d; N * N] {
++        // The farthest that a point may be away. Much beyond, the surface could fold over itself.
++        let far = match self.held_by {
++            Held::Not if self.swelling => f64::INFINITY,
++            Held::Not if self.jelly => 140.,
++            Held::Not => 80.,
++            _ => 0.24 * f64::min(self.size.w, self.size.h),
++        };
++        let mut points = self.away.map(|p| {
++            let length = p[0].hypot(p[1]);
++            if length < 1e-6 {
++                return [0., 0.];
++            }
++            if far.is_infinite() {
++                return p;
++            }
++            let k = self.strength.min(1.5) * far * (length / far).tanh() / length;
++            [p[0] * k, p[1] * k]
++        });
++
++        // The held point stays exactly below the pointer.
++        let (bu, bv) = (bernstein(self.grab[0]), bernstein(self.grab[1]));
++        let mut slip = [0., 0.];
++        for (i, p) in points.iter().enumerate() {
++            let k = bu[i % N] * bv[i / N];
++            slip[0] += k * p[0];
++            slip[1] += k * p[1];
++        }
++        let held = if self.held_by == Held::Not { 0. } else { self.held };
++        let nudge = self.nudge.map(Self::nudged);
++        for p in &mut points {
++            p[0] += nudge[0] - slip[0] * held;
++            p[1] += nudge[1] - slip[1] * held;
++        }
++        points
++    }
++
++    pub fn render(
++        &self,
++        renderer: &mut GlesRenderer,
++        elements: &[impl RenderElement<GlesRenderer>],
++        location: Point<f64, Logical>,
++        scale: Scale<f64>,
++        alpha: f32,
++    ) -> anyhow::Result<(OpeningWindowRenderElement, OffscreenData)> {
++        Shaders::get(renderer)
++            .program(ProgramType::Wobble)
++            .context("no wobble shader")?;
++
++        let (elem, _sync_point, mut data) = self
++            .buffer
++            .render(renderer, scale, elements)
++            .context("error rendering to offscreen buffer")?;
++
++        let elem = draw(
++            elem.texture(), elem.offset(), elem.logical_size(), self.size, &self.surface(), location, scale, alpha,
++        );
++
++        // The shader is what is being drawn, not the offscreen itself.
++        data.id = elem.id().clone();
++
++        Ok((elem.into(), data))
++    }
++}
++
++/// A closing window goes flat, like something that has lost its air: `gone` from 0 to 1.
++#[allow(clippy::too_many_arguments)]
++pub fn deflated(
++    renderer: &mut GlesRenderer,
++    texture: &GlesTexture,
++    offset: Point<f64, Logical>,
++    tile_size: Size<f64, Logical>,
++    gone: f64,
++    strength: f64,
++    location: Point<f64, Logical>,
++    scale: Scale<f64>,
++    alpha: f32,
++) -> Option<ShaderRenderElement> {
++    Shaders::get(renderer).program(ProgramType::Wobble)?;
++    // The edges cave in first, the corners follow.
++    let edges = 0.36 * gone.powf(0.8) * strength;
++    let corners = 0.36 * gone.powf(1.8) * strength;
++    let points = Wobble::gathered(tile_size, edges, corners);
++    let size = Size::from((
++        f64::from(texture.width()) / scale.x,
++        f64::from(texture.height()) / scale.y,
++    ));
++    Some(draw(texture, offset, size, tile_size, &points, location, scale, alpha))
++}
++
++/// Draw the texture on this surface. offset, size: of the texture, from the upper left corner of the tile.
++#[allow(clippy::too_many_arguments)]
++fn draw(
++    texture: &GlesTexture,
++    offset: Point<f64, Logical>,
++    size: Size<f64, Logical>,
++    tile_size: Size<f64, Logical>,
++    points: &[Vec2d; N * N],
++    location: Point<f64, Logical>,
++    scale: Scale<f64>,
++    alpha: f32,
++) -> ShaderRenderElement {
++    // The surface stays inside the hull of its points.
++    let mut area = Rectangle::new(offset, size);
++    let edge = |a: usize, f: fn(f64, f64) -> f64| points.iter().fold(0., |v, p| f(v, p[a]));
++    let low = Point::from((edge(0, f64::min) - 2., edge(1, f64::min) - 2.));
++    let high = Point::from((edge(0, f64::max) + 2., edge(1, f64::max) + 2.));
++    area.loc += low;
++    area.size += (high - low).to_size();
++    let area = area.to_physical_precise_up(scale).to_logical(scale);
++
++    let vec = |x: f64, y: f64| Vec2::new(x as f32, y as f32);
++    let input_to_tile = Mat3::from_translation(vec(area.loc.x, area.loc.y))
++        * Mat3::from_scale(vec(area.size.w, area.size.h));
++    let tex_size = [
++        (f64::from(texture.width()) / scale.x) as f32,
++        (f64::from(texture.height()) / scale.y) as f32,
++    ];
++
++    let row = |a: usize, r: usize| -> [f32; 4] {
++        std::array::from_fn(|c| points[r * N + c][a] as f32)
++    };
++    ShaderRenderElement::new(
++        ProgramType::Wobble,
++        area.size,
++        None,
++        scale.x as f32,
++        alpha,
++        Rc::new([
++            mat3_uniform("niri_input_to_tile", input_to_tile),
++            Uniform::new("niri_tile_size", [tile_size.w as f32, tile_size.h as f32]),
++            Uniform::new("niri_tex_loc", [offset.x as f32, offset.y as f32]),
++            Uniform::new("niri_tex_size", tex_size),
++            Uniform::new("niri_x0", row(0, 0)),
++            Uniform::new("niri_x1", row(0, 1)),
++            Uniform::new("niri_x2", row(0, 2)),
++            Uniform::new("niri_x3", row(0, 3)),
++            Uniform::new("niri_y0", row(1, 0)),
++            Uniform::new("niri_y1", row(1, 1)),
++            Uniform::new("niri_y2", row(1, 2)),
++            Uniform::new("niri_y3", row(1, 3)),
++        ]),
++        HashMap::from([(String::from("niri_tex"), texture.clone())]),
++        Kind::Unspecified,
++    )
++    .with_location(location + area.loc)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const SIZE: (f64, f64) = (860., 560.);
++    const FRAME: f64 = 1. / 120.;
++
++    fn wobble(held_by: Held, feel: Feel, grab: Vec2d) -> Wobble {
++        Wobble::new(held_by, feel, grab, 1.).unwrap()
++    }
++
++    fn calms_down(w: &mut Wobble, most: f64) {
++        let mut time = 0.;
++        while !w.is_done() {
++            time += FRAME;
++            w.update(FRAME, 0., [0., 0.], [0., 0.], Size::from(SIZE));
++            assert!(time < most, "still swinging after {time} s");
++        }
++        assert_eq!(w.surface(), <[Vec2d; N * N]>::default());
++    }
++
++    #[test]
++    fn dragged_swings_and_comes_to_rest() {
++        let mut w = wobble(Held::Point, DRAGGED, [0.5, 0.05]);
++        w.update(FRAME, 0., [0., 0.], [0., 0.], Size::from(SIZE));
++        assert!(w.is_calm() && !w.is_done());
++
++        let mut most = 0f64;
++        for _ in 0..60 {
++            w.update(FRAME, 0., [14., 0.], [0., 0.], Size::from(SIZE));
++            let points = w.surface();
++            most = points.iter().fold(most, |m, p| m.max(p[0].abs()));
++            // The hand does not lose it.
++            let (bu, bv) = (bernstein(0.5), bernstein(0.05));
++            let slip: f64 = (0..16).map(|i| bu[i % N] * bv[i / N] * points[i][0]).sum();
++            assert!(slip.abs() < 1e-6, "{slip}");
++        }
++        assert!((30.0..280.).contains(&most), "{most}");
++        // The lower edge hangs behind.
++        assert!(w.surface()[13][0] < -20.);
++
++        w.release();
++        calms_down(&mut w, 4.);
++    }
++
++    /// How far niri has come after this time, from one window or workspace to the next.
++    fn way(from: f64, time: f64) -> f64 {
++        from * (1. + 22.4 * time) * (-22.4 * time).exp()
++    }
++
++    #[test]
++    fn a_carriage_is_late_and_flat() {
++        let mut w = wobble(Held::Not, STANDING, [0.5, 0.]);
++        let (mut time, mut most) = (0., 0f64);
++        while time < 0.45 {
++            time += FRAME;
++            let step = way(1755., time) - way(1755., time - FRAME);
++            w.update(FRAME, 0.38, [step, 0.], [0., 0.], Size::from(SIZE));
++            let p = w.surface();
++            assert!(p.iter().all(|q| (q[0] - p[0][0]).abs() < 1e-9 && q[1] == 0.), "{p:?}");
++            most = most.max(p[0][0]);
++        }
++        assert!((40.0..80.).contains(&most), "{most}");
++        calms_down(&mut w, 0.8);
++    }
++
++    #[test]
++    fn jelly_gets_longer_on_the_way_and_shorter_when_it_arrives() {
++        let mut w = Wobble::jelly(None, 1.).unwrap();
++        let (mut time, mut longest, mut shortest) = (0., 0f64, 0f64);
++        while time < 0.6 {
++            time += FRAME;
++            let step = way(870., time) - way(870., time - FRAME);
++            w.update(FRAME, 0., [step, 0.], [0., 0.], Size::from(SIZE));
++            let p = w.surface();
++            let longer = p[7][0] - p[4][0];
++            longest = longest.max(longer);
++            shortest = shortest.min(longer);
++        }
++        assert!((30.0..140.).contains(&longest) && (-90.0..-4.).contains(&shortest), "{longest} {shortest}");
++        calms_down(&mut w, 1.2);
++    }
++
++    #[test]
++    fn a_new_window_swells_once() {
++        let mut w = Wobble::swelling(Size::from(SIZE), 1.).unwrap();
++        let mut beyond = 0f64;
++        for n in 0..60 {
++            let p = w.surface();
++            if n == 0 {
++                assert!(p[0][0] > 90. && p[0][0] < 180. && p[3][0] == -p[0][0], "{p:?}");
++            }
++            beyond = beyond.max(-p[0][0]);
++            w.update(FRAME, 0., [0., 0.], [0., 0.], Size::from(SIZE));
++        }
++        assert!((2.0..20.).contains(&beyond), "{beyond}");
++        calms_down(&mut w, 0.4);
++    }
++
++    #[test]
++    fn the_workspace_stretches_it() {
++        let mut w = wobble(Held::Not, STANDING, [0.5, 0.]);
++        let (mut time, mut most) = (0., 0f64);
++        while time < 0.45 {
++            time += FRAME;
++            let step = way(1097., time) - way(1097., time - FRAME);
++            w.update(FRAME, 0.38, [0., step], [0., 0.], Size::from(SIZE));
++            let p = w.surface();
++            assert!(p.iter().all(|q| q[0] == 0. && q[1].abs() <= 80.), "{p:?}");
++            most = most.max(p[13][1] - p[1][1]);
++        }
++        assert!(most > 25., "{most}");
++        calms_down(&mut w, 0.9);
++    }
++
++    #[test]
++    fn bumped_gives_way_at_that_side() {
++        let mut w = wobble(Held::Not, STANDING, [0.5, 0.]);
++        w.bump(Side::Left, 0.5, 1000.);
++        let (mut near, mut far) = (0f64, 0f64);
++        for _ in 0..30 {
++            w.update(FRAME, 0., [0., 0.], [0., 0.], Size::from(SIZE));
++            let p = w.surface();
++            near = near.max(p[8][0]);
++            far = far.max(p[11][0]);
++        }
++        assert!(near > far && near > 12. && far > 2., "{near} {far}");
++        calms_down(&mut w, 1.5);
++    }
++
++    #[test]
++    fn a_long_pause_does_not_explode() {
++        for (held_by, feel) in [(Held::Point, DRAGGED), (Held::Edges, RESIZED), (Held::Not, STANDING)] {
++            let mut w = wobble(held_by, feel, [0.1, 0.9]);
++            for n in 0..200 {
++                let x = if n % 2 == 0 { 500. } else { -500. };
++                w.update(0.7, 0.5, [x, x], [x / 5., 0.], Size::from((400., 300.)));
++                w.bump(Side::Top, 0.2, 1300.);
++                assert!(w.surface().iter().all(|p| p[0].is_finite() && p[0].abs() < 900.));
++            }
++        }
++    }
++
++    #[test]
++    fn resizing_holds_the_opposite_edges() {
++        let mut w = wobble(Held::Edges, RESIZED, [0., 0.]);
++        for n in 1..30 {
++            let size = Size::from((400. + 12. * n as f64, 300. + 6. * n as f64));
++            w.update(0.008, 0., [0., 0.], [12., 6.], size);
++        }
++        let p = w.surface();
++        assert!(p[0][0].abs() < 1. && p[0][1].abs() < 1., "{:?}", p[0]);
++        assert!(p[15][0] < -10., "{:?}", p[15]);
++    }
++
++    #[test]
++    fn settings() {
++        let all = |drag, train, stretch, bump| Strengths { drag, train, stretch, bump, jelly: 1., swell: 1. };
++        assert_eq!(parse_strengths(""), all(1., 0., 1., 1.));
++        assert_eq!(parse_strengths("0\n"), Strengths { jelly: 0., swell: 0., ..all(0., 0., 0., 0.) });
++        assert_eq!(parse_strengths("60"), Strengths { jelly: 0.6, swell: 0.6, ..all(0.6, 0., 0.6, 0.6) });
++        assert_eq!(parse_strengths("drag 50\ntrain 60\nnonsense\nbump 900"), all(0.5, 0.6, 1., 2.));
++        assert_eq!(parse_strengths("swell 40").swell, 0.4);
++        // As the settings write it when all is switched off.
++        let off = "drag 0\ntrain 0\nstretch 0\nbump 0\njelly 0\nswell 0\nwas drag 10\nwas jelly 70\n";
++        assert_eq!(parse_strengths(off), Strengths { jelly: 0., swell: 0., ..all(0., 0., 0., 0.) });
++        assert_eq!(parse_strengths("train NaN"), all(1., 0., 1., 1.));
++    }
++}
+diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
+index 46f169be..28b7bb74 100644
+--- a/src/layout/workspace.rs
++++ b/src/layout/workspace.rs
+@@ -944,6 +944,13 @@ impl<W: LayoutElement> Workspace<W> {
+         }
+     }
+ 
++    /// There is nothing further on that side: the row runs into the end and bounces back.
++    pub fn push_row(&mut self, direction: f64) {
++        for tile in self.scrolling.tiles_mut() {
++            tile.wobble_pushed([direction * 620., 0.]);
++        }
++    }
++
+     pub fn focus_left(&mut self) -> bool {
+         if self.floating_is_active.get() {
+             self.floating.focus_left()
+@@ -1633,6 +1640,16 @@ impl<W: LayoutElement> Workspace<W> {
+         floating.chain(scrolling)
+     }
+ 
++    /// Every tile, where it is to be seen, and whether it is a tiled one.
++    pub fn tiles_for_physics(
++        &mut self,
++    ) -> impl Iterator<Item = (&mut Tile<W>, Point<f64, Logical>, bool)> {
++        let scrolling = self.scrolling.tiles_with_render_positions_mut(false);
++        let floating = self.floating.tiles_with_render_positions_mut(false);
++        let floating = floating.map(|(tile, pos)| (tile, pos, false));
++        floating.chain(scrolling.map(|(tile, pos)| (tile, pos, true)))
++    }
++
+     pub fn tiles_with_render_positions_mut(
+         &mut self,
+         round: bool,
+diff --git a/src/render_helpers/resize.rs b/src/render_helpers/resize.rs
+index 491b1997..29cf721a 100644
+--- a/src/render_helpers/resize.rs
++++ b/src/render_helpers/resize.rs
+@@ -32,6 +32,7 @@ impl ResizeRenderElement {
+         corner_radius: CornerRadius,
+         clip_to_geometry: bool,
+         result_alpha: f32,
++        unstretched: bool,
+     ) -> Self {
+         let curr_geo = area;
+ 
+@@ -103,6 +104,7 @@ impl ResizeRenderElement {
+                     Uniform::new("niri_clamped_progress", clamped_progress),
+                     Uniform::new("niri_corner_radius", <[f32; 4]>::from(corner_radius)),
+                     Uniform::new("niri_clip_to_geometry", clip_to_geometry),
++                    Uniform::new("niri_unstretched", if unstretched { 1f32 } else { 0. }),
+                 ]),
+                 HashMap::from([
+                     (String::from("niri_tex_prev"), texture_prev),
+diff --git a/src/render_helpers/shaders/mod.rs b/src/render_helpers/shaders/mod.rs
+index 003a4619..3b6b4e22 100644
+--- a/src/render_helpers/shaders/mod.rs
++++ b/src/render_helpers/shaders/mod.rs
+@@ -17,6 +17,7 @@ pub struct Shaders {
+     pub postprocess_and_clip: Option<GlesTexProgram>,
+     pub lens: Option<GlesTexProgram>,
+     pub resize: Option<ShaderProgram>,
++    pub wobble: Option<ShaderProgram>,
+     pub gradient_fade: Option<GlesTexProgram>,
+     pub blur: Option<BlurProgram>,
+     pub custom_resize: RefCell<Option<ShaderProgram>>,
+@@ -31,6 +32,7 @@ pub enum ProgramType {
+     Resize,
+     Close,
+     Open,
++    Wobble,
+ }
+ 
+ impl Shaders {
+@@ -156,6 +158,30 @@ impl Shaders {
+             .ok();
+         crate::protocols::archipel_glass::set_ready(lens.is_some());
+ 
++        let wobble = ShaderProgram::compile(
++            renderer,
++            include_str!("wobble.frag"),
++            &[
++                UniformName::new("niri_input_to_tile", UniformType::Matrix3x3),
++                UniformName::new("niri_tile_size", UniformType::_2f),
++                UniformName::new("niri_tex_loc", UniformType::_2f),
++                UniformName::new("niri_tex_size", UniformType::_2f),
++                UniformName::new("niri_x0", UniformType::_4f),
++                UniformName::new("niri_x1", UniformType::_4f),
++                UniformName::new("niri_x2", UniformType::_4f),
++                UniformName::new("niri_x3", UniformType::_4f),
++                UniformName::new("niri_y0", UniformType::_4f),
++                UniformName::new("niri_y1", UniformType::_4f),
++                UniformName::new("niri_y2", UniformType::_4f),
++                UniformName::new("niri_y3", UniformType::_4f),
++            ],
++            &["niri_tex"],
++        )
++        .map_err(|err| {
++            warn!("error compiling wobble shader: {err:?}");
++        })
++        .ok();
++
+         let resize = compile_resize_program(renderer, include_str!("resize.frag"))
+             .map_err(|err| {
+                 warn!("error compiling resize shader: {err:?}");
+@@ -185,6 +211,7 @@ impl Shaders {
+             postprocess_and_clip,
+             lens,
+             resize,
++            wobble,
+             gradient_fade,
+             blur,
+             custom_resize: RefCell::new(None),
+@@ -238,6 +265,7 @@ impl Shaders {
+                 .or_else(|| self.resize.clone()),
+             ProgramType::Close => self.custom_close.borrow().clone(),
+             ProgramType::Open => self.custom_open.borrow().clone(),
++            ProgramType::Wobble => self.wobble.clone(),
+         }
+     }
+ }
+@@ -273,6 +301,7 @@ fn compile_resize_program(
+             UniformName::new("niri_clamped_progress", UniformType::_1f),
+             UniformName::new("niri_corner_radius", UniformType::_4f),
+             UniformName::new("niri_clip_to_geometry", UniformType::_1f),
++            UniformName::new("niri_unstretched", UniformType::_1f),
+         ],
+         &["niri_tex_prev", "niri_tex_next"],
+     )
+diff --git a/src/render_helpers/shaders/resize_epilogue.frag b/src/render_helpers/shaders/resize_epilogue.frag
+index 82c20d67..f60d15e8 100644
+--- a/src/render_helpers/shaders/resize_epilogue.frag
++++ b/src/render_helpers/shaders/resize_epilogue.frag
+@@ -1,9 +1,41 @@
+ 
++// Both pictures at their own size, from the upper left corner; The new one takes over early, so
++// that two texts are hardly ever seen on top of each other; where one of them ends, the other goes on. Where neither reaches,
++// it is filled from just inside the edge.
++vec2 niri_within(vec2 at, vec2 size) {
++    return mix(at, 1.0 - 14.0 / size, step(1.0, at));
++}
++
++vec4 niri_unstretched_color(vec3 at, vec2 size) {
++    vec2 at_prev = (niri_curr_geo_to_prev_geo * at).xy;
++    vec2 at_next = (niri_curr_geo_to_next_geo * at).xy;
++    vec2 size_prev = size / vec2(niri_curr_geo_to_prev_geo[0][0], niri_curr_geo_to_prev_geo[1][1]);
++    vec2 size_next = size / vec2(niri_curr_geo_to_next_geo[0][0], niri_curr_geo_to_next_geo[1][1]);
++    vec4 prev = texture2D(niri_tex_prev, (niri_geo_to_tex_prev * vec3(niri_within(at_prev, size_prev), 1.0)).st);
++    vec4 next = texture2D(niri_tex_next, (niri_geo_to_tex_next * vec3(niri_within(at_next, size_next), 1.0)).st);
++    // How far the smaller one reaches; 0 beyond its edges.
++    vec2 left_prev = (1.0 - at_prev) * size_prev;
++    vec2 left_next = (1.0 - at_next) * size_next;
++    float in_prev = smoothstep(4.0, 24.0, min(left_prev.x, left_prev.y));
++    float in_next = smoothstep(4.0, 24.0, min(left_next.x, left_next.y));
++    float part = smoothstep(0.0, 0.3, niri_clamped_progress);
++    // The very edge of the window counts as inside while the other one has nothing better to show.
++    if (at_prev.x > 1.0 || at_prev.y > 1.0 || size_next.x * size_next.y >= size_prev.x * size_prev.y)
++        part = mix(1.0, part, in_prev);
++    else
++        part = part * in_next;
++    if (niri_clamped_progress > 0.9)
++        part = mix(part, 1.0, (niri_clamped_progress - 0.9) * 10.0);
++    return mix(prev, next, part);
++}
++
+ void main() {
+     vec3 coords_curr_geo = niri_input_to_curr_geo * vec3(niri_v_coords, 1.0);
+     vec3 size_curr_geo = vec3(niri_curr_geo_size, 1.0);
+ 
+-    vec4 color = resize_color(coords_curr_geo, size_curr_geo);
++    vec4 color = niri_unstretched == 1.0
++        ? niri_unstretched_color(coords_curr_geo, niri_curr_geo_size)
++        : resize_color(coords_curr_geo, size_curr_geo);
+ 
+     if (niri_clip_to_geometry == 1.0) {
+         if (coords_curr_geo.x < 0.0 || 1.0 < coords_curr_geo.x
+diff --git a/src/render_helpers/shaders/resize_prelude.frag b/src/render_helpers/shaders/resize_prelude.frag
+index 6e672f42..fb5b4562 100644
+--- a/src/render_helpers/shaders/resize_prelude.frag
++++ b/src/render_helpers/shaders/resize_prelude.frag
+@@ -23,6 +23,7 @@ uniform float niri_clamped_progress;
+ 
+ uniform vec4 niri_corner_radius;
+ uniform float niri_clip_to_geometry;
++uniform float niri_unstretched;
+ 
+ uniform float niri_alpha;
+ uniform float niri_scale;
+diff --git a/src/render_helpers/shaders/wobble.frag b/src/render_helpers/shaders/wobble.frag
+new file mode 100644
+index 00000000..77ac4005
+--- /dev/null
++++ b/src/render_helpers/shaders/wobble.frag
+@@ -0,0 +1,87 @@
++precision highp float;
++
++#if defined(DEBUG_FLAGS)
++uniform float niri_tint;
++#endif
++
++varying vec2 niri_v_coords;
++uniform vec2 niri_size;
++
++uniform float niri_alpha;
++uniform float niri_scale;
++
++// Everything in logical pixels from the upper left corner of the tile.
++uniform mat3 niri_input_to_tile;
++uniform vec2 niri_tile_size;
++uniform vec2 niri_tex_loc;
++uniform vec2 niri_tex_size;
++uniform sampler2D niri_tex;
++
++// The points of the surface, row by row: how far each is away from where it belongs.
++uniform vec4 niri_x0;
++uniform vec4 niri_x1;
++uniform vec4 niri_x2;
++uniform vec4 niri_x3;
++uniform vec4 niri_y0;
++uniform vec4 niri_y1;
++uniform vec4 niri_y2;
++uniform vec4 niri_y3;
++
++vec4 weights(float t) {
++    float s = 1.0 - t;
++    return vec4(s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t);
++}
++
++vec4 slopes(float t) {
++    float s = 1.0 - t;
++    return vec4(-3.0 * s * s, 3.0 * s * s - 6.0 * t * s, 6.0 * t * s - 3.0 * t * t, 3.0 * t * t);
++}
++
++void main() {
++    vec2 p = (niri_input_to_tile * vec3(niri_v_coords, 1.0)).xy;
++
++    // Which point q of the flat window has been carried to p? Newton's method, from p itself. After two steps it is less than
++    // a tenth of a pixel off, also with the wildest dragging; every further step costs half a millisecond on a small GPU.
++    vec2 q = p;
++    vec4 j = vec4(1.0, 0.0, 0.0, 1.0);
++    for (int i = 0; i < 2; i++) {
++        vec2 t = clamp(q / niri_tile_size, 0.0, 1.0);
++        vec4 bu = weights(t.x);
++        vec4 bv = weights(t.y);
++        vec4 rx = vec4(dot(niri_x0, bu), dot(niri_x1, bu), dot(niri_x2, bu), dot(niri_x3, bu));
++        vec4 ry = vec4(dot(niri_y0, bu), dot(niri_y1, bu), dot(niri_y2, bu), dot(niri_y3, bu));
++        vec2 miss = q + vec2(dot(rx, bv), dot(ry, bv)) - p;
++
++        // Beyond the edges the surface goes on flat.
++        vec2 inside = step(abs(q / niri_tile_size - 0.5), vec2(0.5)) / niri_tile_size;
++        vec4 du = slopes(t.x) * inside.x;
++        vec4 dv = slopes(t.y) * inside.y;
++        j = vec4(1.0 + dot(vec4(dot(niri_x0, du), dot(niri_x1, du), dot(niri_x2, du), dot(niri_x3, du)), bv),
++                 dot(rx, dv),
++                 dot(vec4(dot(niri_y0, du), dot(niri_y1, du), dot(niri_y2, du), dot(niri_y3, du)), bv),
++                 1.0 + dot(ry, dv));
++        float det = max(j.x * j.w - j.y * j.z, 0.2);
++        q -= vec2(j.w * miss.x - j.y * miss.y, j.x * miss.y - j.z * miss.x) / det;
++    }
++
++    vec2 at = (q - niri_tex_loc) / niri_tex_size;
++    vec2 pixels = niri_tex_size * niri_scale;
++    vec4 color = texture2D(niri_tex, clamp(at, 0.5 / pixels, 1.0 - 0.5 / pixels));
++
++    // A soft edge, one pixel wide.
++    vec2 edge = min(at, 1.0 - at) * pixels + 0.5;
++    color *= clamp(min(edge.x, edge.y), 0.0, 1.0);
++
++    // Where the cloth is gathered it lies a little in shadow, where it is stretched it catches some light.
++    float gathered = clamp((j.x + j.w - 2.0) * 0.22, -0.07, 0.03);
++    color.rgb = min(color.rgb * (1.0 + gathered), vec3(color.a));
++
++    color = color * niri_alpha;
++
++#if defined(DEBUG_FLAGS)
++    if (niri_tint == 1.0)
++        color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
++#endif
++
++    gl_FragColor = color;
++}

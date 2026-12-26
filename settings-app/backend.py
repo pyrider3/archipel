@@ -1,0 +1,784 @@
+"""Adapters: our own settings.json, other JSON preference files, niri; plus snapshots for undo/rollback."""
+import ast
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+HOME = Path.home()
+ROOT = Path(__file__).resolve().parents[1]
+HOUSE = HOME / '.config/archipel'
+STATE = HOME / '.local/state/archipel'
+BACKUPS = STATE / 'backups'
+STORE = HOUSE / 'settings.json'
+_snapped = set()
+
+
+def snapshot(path):
+    """Copy a file into backups/<session>/ the first time this session touches it."""
+    path = Path(path)
+    if path in _snapped or not path.exists():
+        return
+    _snapped.add(path)
+    d = BACKUPS / time.strftime('%Y%m%d-%H%M%S')
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy2(path, d / path.name)
+    except OSError:
+        pass
+
+
+def run(cmd, timeout=6):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, '', str(e)
+
+
+# ------------------------------------------------------------------ settings.json
+_cfg_cache = {'mt': None, 'data': {}}
+
+
+def _cfg():
+    """settings.json, parsed (cached by mtime). The bar reads the same file and follows within a second."""
+    try:
+        mt = STORE.stat().st_mtime_ns
+    except OSError:
+        return {}
+    if mt != _cfg_cache['mt']:
+        try:
+            data = json.loads(STORE.read_text())
+            if isinstance(data, dict):
+                _cfg_cache.update(data=data, mt=mt)
+        except (OSError, ValueError):
+            pass
+    return _cfg_cache['data']
+
+
+def _split(path):
+    parts, cur, q = [], '', False
+    for ch in path:
+        if ch == '"':
+            q = not q
+        elif ch == '.' and not q:
+            parts.append(cur)
+            cur = ''
+        else:
+            cur += ch
+    parts.append(cur)
+    return parts
+
+
+def ncfg_get(path, default=None):
+    d = _cfg()
+    for k in _split(path):
+        if not isinstance(d, dict) or k not in d:
+            return default
+        d = d[k]
+    return d
+
+
+def ncfg_set(path, value):
+    """Set one value, given as a dotted path ("bar.default.radius", 'plugin_settings."local/x".key')."""
+    snapshot(STORE)
+    try:
+        data = json.loads(STORE.read_text()) if STORE.exists() else {}
+        if not isinstance(data, dict):
+            return False
+        d, (*parents, last) = data, _split(path)
+        for k in parents:
+            if not isinstance(d.get(k), dict):
+                d[k] = {}
+            d = d[k]
+        d[last] = value
+        STORE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STORE.with_name('settings.json.tmp')
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+        os.replace(tmp, STORE)
+        return True
+    except (OSError, ValueError):                # a file that cannot be read is not overwritten
+        return False
+
+
+def plugin_get(plugin, key, default=None):
+    return ncfg_get('plugin_settings."%s".%s' % (plugin, key), default)
+
+
+def plugin_set(plugin, key, value):
+    return ncfg_set('plugin_settings."%s".%s' % (plugin, key), value)
+
+
+# ------------------------------------------------------------------ what is on the bar
+PARTS = [('clock', '时钟', 'start'), ('agenda', '日程', 'start'), ('media', '媒体', 'start'), ('ruler', '窗口', 'center'),
+         ('tray', '托盘', 'end'), ('bell', '通知', 'end'), ('status', '状态', 'end'), ('battery', '电量', 'end'), ('grok', 'Grok Bot', 'end'),
+         ('apps', '启动器', ''), ('power', '电源菜单', ''), ('awake', '防休眠', ''), ('pick', '取色', ''), ('shot', '截图', ''), ('settings', '设置', '')]
+
+
+DOCK = ['org.gnome.Nautilus.desktop', 'kitty.desktop', 'google-chrome.desktop', 'zen.desktop']       # as in dock_island.py
+
+
+def customs():
+    """{name: description} of the components made by the user in the settings."""
+    v = ncfg_get('custom') or {}
+    return {k: dict(d) for k, d in v.items() if isinstance(d, dict)}
+
+
+def custom_set(name, key, value):
+    if value in ('', None):
+        d = customs().get(name, {})
+        d.pop(key, None)
+        return ncfg_set('custom."%s"' % name, d)
+    return ncfg_set('custom."%s".%s' % (name, key), value)
+
+
+def custom_new(title='新组件', **what):
+    n = next(i for i in range(1, 1000) if 'my_%d' % i not in customs())
+    ok = ncfg_set('custom."my_%d"' % n, dict(dict(title='%s %d' % (title, n), icon='✨', text='你好'), **what))
+    return ok and bar_put('my_%d' % n, 'end') and 'my_%d' % n
+
+
+def launcher_forget():
+    """Empty the clipboard's history; how many entries there were, or None."""
+    folder = str(Path(__file__).resolve().parents[1] / 'islands/launcher')
+    r = run(['python3', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import clips; con = clips.base(); '
+             'print(con.execute("SELECT count(*) FROM clips").fetchone()[0]); con.close(); clips.forget()', folder], 10)
+    return int(r[1]) if r[0] == 0 and r[1].strip().isdigit() else None
+
+
+def custom_delete(name):
+    d = customs()
+    d.pop(name, None)
+    return bar_put(name, '') and ncfg_set('custom', d)
+
+
+def all_parts():
+    """[(name, title, usual side)] of everything that can stand on the bar."""
+    try:
+        import tomllib
+        by_hand = tomllib.loads((HOUSE / 'config.toml').read_text()).get('custom') or {}
+    except (OSError, ValueError, AttributeError):
+        by_hand = {}
+    known = {n for n, _t, _u in PARTS}
+    own = {k: d for k, d in {**by_hand, **customs()}.items() if isinstance(d, dict) and k not in known}
+    return PARTS + [(n, str(d.get('title') or n), '') for n, d in own.items()]
+
+
+def part_names():
+    return [n for n, _t, _u in all_parts()]
+
+
+def bar_layout():
+    out = {side: [n for n, _t, usual in PARTS if usual == side] for side in ('start', 'center', 'end')}
+    out.update({k: v for k, v in (ncfg_get('layout') or {}).items() if k in out and isinstance(v, list)})
+    return {k: list(v) for k, v in out.items()}
+
+
+def bar_side(name):
+    return next((side for side, names in bar_layout().items() if name in names), '')
+
+
+def bar_put(name, side):
+    """Move a component to another part of the bar ('' = off it). It lands where it usually stands among the others."""
+    lay = bar_layout()
+    for names in lay.values():
+        while name in names:
+            names.remove(name)
+    if side:
+        order = part_names()
+        at = next((i for i, n in enumerate(lay[side]) if n in order and order.index(n) > order.index(name)), len(lay[side]))
+        lay[side].insert(at, name)
+    return ncfg_set('layout', lay)
+
+
+# ------------------------------------------------------------------ the still wallpaper
+WALLS = HOME / 'Pictures/wall'
+IMAGES = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp')
+
+
+def wall_get():
+    return ncfg_get('wallpaper.default.path', '')
+
+
+def wall_set(path):
+    return ncfg_set('wallpaper', {'default': {'path': str(path)}})             # for every monitor
+
+
+def wall_step(how):
+    """'next', 'previous' or 'random' picture of the folder."""
+    import random
+    files = sorted(str(p) for p in WALLS.rglob('*') if p.suffix.lower() in IMAGES) if WALLS.exists() else []
+    if not files:
+        return ''
+    cur = wall_get()
+    if how == 'random':
+        new = random.choice([f for f in files if f != cur] or files)
+    else:
+        at = files.index(cur) if cur in files else -1
+        new = files[(at + (1 if how == 'next' else -1)) % len(files)]
+    wall_set(new)
+    return new
+
+
+# --------------------------------------------------------------- JSON files
+def json_get(path, key, default=None):
+    try:
+        return json.loads(Path(path).read_text()).get(key, default)
+    except (OSError, ValueError, AttributeError):
+        return default
+
+
+def json_set(path, key, value):
+    path = Path(path)
+    snapshot(path)
+    try:
+        cur = json.loads(path.read_text())
+        if not isinstance(cur, dict):
+            cur = {}
+    except (OSError, ValueError):
+        cur = {}
+    cur[key] = value
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(cur, ensure_ascii=False))
+    os.replace(tmp, path)
+    return True
+
+
+# ------------------------------------------------------- Wallpaper Engine
+WE_DIR = HOME / '.local/share/Steam/steamapps/workshop/content/431960'
+WE_DATA = STATE / 'w-engine'
+WE_PREFS = HOUSE / 'we.json'
+WE_DEFAULTS = {'fps': 30, 'volume': 15, 'silent': False, 'scaling': 'fill'}
+
+
+def we_list():
+    out = []
+    if not WE_DIR.exists():
+        return out
+    for d in sorted(WE_DIR.iterdir()):
+        try:
+            j = json.loads((d / 'project.json').read_text())
+        except (OSError, ValueError):
+            continue
+        thumb = WE_DATA / 'thumbs' / (d.name + '.jpg')
+        if not thumb.exists():
+            pv = j.get('preview')
+            thumb = d / pv if pv and (d / pv).exists() else None
+        out.append({'id': d.name, 'title': str(j.get('title') or d.name), 'type': str(j.get('type') or '').lower(),
+                    'thumb': str(thumb) if thumb else None})
+    return out
+
+
+def we_pref(key):
+    return json_get(WE_PREFS, key, WE_DEFAULTS[key])
+
+
+def we_pref_set(key, value):
+    return json_set(WE_PREFS, key, value)
+
+
+def we_current(output='eDP-1'):
+    """The wallpaper id the running engine process was started with, or ''."""
+    rc, out, _ = run(['ps', '-eo', 'args'])
+    for line in out.splitlines():
+        if 'linux-wallpaperengine' in line and '--bg' in line and ('--screen-root %s' % output) in line \
+                and 'run-on-igpu' not in line:
+            parts = line.split()
+            return parts[parts.index('--bg') + 1]
+    return ''
+
+
+def we_stop(output='eDP-1'):
+    run(['pkill', '-9', '-f', 'linux-wallpaperengine.*--screen-root %s' % output])
+    time.sleep(.3)
+
+
+def we_apply(wid, output='eDP-1'):
+    """Replace the running wallpaper (the engine ignores SIGTERM, so SIGKILL) and start the new one."""
+    if not (WE_DIR / wid / 'project.json').exists():
+        return False
+    we_stop(output)
+    args = ['setsid', 'linux-wallpaperengine', '--screen-root', output, '--bg', wid,
+            '--scaling', str(we_pref('scaling')), '--layer', 'background', '--fps', str(we_pref('fps'))]
+    args += ['--silent'] if we_pref('silent') else ['--volume', str(we_pref('volume'))]
+    try:
+        subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        return False
+    try:    # so that the same one comes back after the next login (bar/services/wallpaper.py)
+        p = WE_DATA / 'data.json'
+        p.parent.mkdir(parents=True, exist_ok=True)
+        d = json.loads(p.read_text()) if p.exists() else {}
+        d.setdefault('current', {})[output] = wid
+        tmp = p.with_suffix('.tmp')
+        tmp.write_text(json.dumps(d, indent=2, ensure_ascii=False))
+        os.replace(tmp, p)
+    except (OSError, ValueError):
+        pass
+    time.sleep(1.2)
+    return we_current(output) == wid
+
+
+# ------------------------------------------------------------ niri appearance
+NIRI_DIR = HOME / '.config/niri'
+NIRI_CFG = NIRI_DIR / 'config.kdl'
+NIRI_APP = NIRI_DIR / 'desk-appearance.kdl'
+NIRI_PREFS = HOUSE / 'niri-appearance.json'
+NIRI_INCLUDE = 'include optional=true "desk-appearance.kdl"'
+NIRI_DEFAULTS = {'gaps': 10, 'ring': 1, 'shadow': False, 'softness': 50, 'spread': 0, 'radius_on': False, 'radius': 12,
+                 'passes': 4, 'offset': 5, 'noise': 15, 'saturation': 125, 'slowdown': 100,
+                 'active': 100, 'inactive': 100, 'float': 0, 'frost': 'keep', 'apps': {}}
+# what is only written once it has been changed here; until then the rest of niri's configuration decides, and niri_get() says what
+NIRI_FOUND = ('edge', 'edge_width', 'edge_color', 'edge_dim', 'width', 'center', 'single', 'side', 'updown', 'csd', 'follow', 'warp', 'corner', 'back')
+
+
+def _kdl(path, seen=(), deep=True):
+    """The nodes of a niri file and of what it includes, except ours: [(name, arguments, properties, children)]."""
+    try:
+        text = path.read_text()
+    except OSError:
+        return []
+    marks = re.findall(r'''//[^\n]*|/\*.*?\*/|r(#+)"(.*?)"\1|"((?:[^"\\]|\\.)*)"|(/-)|([{};\n])|([^\s{};"=]+)|(=)''', text, re.S)
+    words = [m for m in marks if any(m)]
+    at = 0
+
+    def block():
+        nonlocal at
+        out, node, skip = [], None, False
+
+        def end():
+            nonlocal node, skip
+            if node is not None and not skip:
+                out.append(tuple(node))
+            node, skip = None, False
+        while at < len(words):
+            _h, raw, text_, off, sign, bare, eq = words[at]
+            at += 1
+            if sign == '{':
+                inner = block()
+                if node is not None:
+                    node[3].extend(inner)
+                end()
+            elif sign == '}':
+                end()
+                return out
+            elif sign:
+                end()
+            elif off:
+                skip = skip or node is None
+            elif eq:
+                if node is not None and node[1] and at < len(words):
+                    v = words[at]
+                    at += 1
+                    node[2][node[1].pop()] = v[1] or v[2] or v[5]
+            elif node is None:
+                node = [raw or text_ or bare, [], {}, []]
+            else:
+                node[1].append(raw or text_ or bare)
+        end()
+        return out
+    out = []
+    for n in block():
+        if n[0] == 'include' and n[1] and deep:
+            other = path.parent / n[1][-1]
+            if other != NIRI_APP and other not in seen:
+                out += _kdl(other, (*seen, path))
+        else:
+            out.append(n)
+    return out
+
+
+def niri_found():
+    """What niri's own configuration says about the things in NIRI_FOUND."""
+    out = dict(edge='off', edge_width=40, edge_color='#7fc8ff', edge_dim='#505050', width='50', center='never', single=False, side=0, updown=0,
+               csd=False, follow=False, warp=False, corner=True, back=False)
+    on = {'focus-ring': True, 'border': False}
+    size = {'focus-ring': 4.0, 'border': 4.0}
+    colors = {'focus-ring': {}, 'border': {}}
+
+    def flag(n):
+        return not (n[1] and n[1][0] == 'false')
+    try:
+        nodes = _kdl(NIRI_CFG)
+        for n in [n for node in _kdl(NIRI_CFG, deep=False) if node[0] == 'layout' for n in node[3]]:
+            if n[0] == 'border':                           # in the main file its mere presence turns it on
+                on['border'] = True
+        for name, args, _p, inner in nodes:
+            if name == 'prefer-no-csd':
+                out['csd'] = flag((name, args))
+            elif name == 'gestures':
+                for n in inner:
+                    if n[0] == 'hot-corners':
+                        out['corner'] = not any(i[0] == 'off' for i in n[3])
+            elif name == 'input':
+                for n in inner:
+                    key = {'focus-follows-mouse': 'follow', 'warp-mouse-to-focus': 'warp', 'workspace-auto-back-and-forth': 'back'}.get(n[0])
+                    if key:
+                        out[key] = flag(n)
+            elif name == 'layout':
+                for n in inner:
+                    if n[0] in on:
+                        for i in n[3]:
+                            if i[0] in ('on', 'off'):
+                                on[n[0]] = i[0] == 'on'
+                            elif i[0] == 'width' and i[1]:
+                                size[n[0]] = float(i[1][0])
+                            elif i[0] in ('active-color', 'inactive-color') and i[1]:
+                                colors[n[0]][i[0]] = i[1][0]
+                    elif n[0] == 'center-focused-column' and n[1]:
+                        out['center'] = n[1][0]
+                    elif n[0] == 'always-center-single-column':
+                        out['single'] = flag(n)
+                    elif n[0] == 'default-column-width':
+                        out['width'] = next((str(round(float(i[1][0]) * 100)) for i in n[3] if i[0] == 'proportion' and i[1]), 'own')
+                    elif n[0] == 'struts':
+                        d = {i[0]: round(float(i[1][0])) for i in n[3] if i[1]}
+                        out.update(side=d.get('left', 0), updown=d.get('bottom', 0))
+    except (ValueError, IndexError, RecursionError):
+        pass
+    kind = 'border' if on['border'] else 'focus-ring'
+    out['edge'] = 'border' if on['border'] else 'ring' if on['focus-ring'] else 'off'
+    out['edge_width'] = round(size[kind] * 10) if out['edge'] != 'off' else 20
+    out['edge_color'] = colors[kind].get('active-color', out['edge_color']).lower()
+    out['edge_dim'] = colors[kind].get('inactive-color', out['edge_dim']).lower()
+    return out
+
+
+_found = [None, None]
+
+
+def niri_get(key):
+    if key in NIRI_DEFAULTS:
+        return json_get(NIRI_PREFS, key, NIRI_DEFAULTS[key])
+    v = json_get(NIRI_PREFS, key, None)
+    if v is not None:
+        return v
+    try:
+        stamp = [p.stat().st_mtime_ns for p in sorted(NIRI_DIR.glob('*.kdl')) if p != NIRI_APP]
+    except OSError:
+        stamp = []
+    if _found[0] != stamp:
+        _found[:] = stamp, niri_found()
+    return _found[1][key]
+
+
+def niri_changed():
+    """Has any of the things that niri's own configuration decides been changed here?"""
+    return any(json_get(NIRI_PREFS, k, None) is not None for k in NIRI_FOUND)
+
+
+def niri_quote(app):
+    return '"^%s$"' % re.sub(r'([\\.^$|?*+()\[\]{}])', r'\\\\\1', app).replace('"', '')
+
+
+def _never_frosted():
+    """Programs whose blur has been switched off one by one (focused-blur.kdl), as they are written there."""
+    return [n[2]['app-id'] for name, _a, _p, inner in _kdl(NIRI_DIR / 'focused-blur.kdl') if name == 'window-rule'
+            and any(e[0] == 'background-effect' and any(i[0] == 'blur' and i[1][:1] == ['false'] for i in e[3]) for e in inner)
+            for n in inner if n[0] == 'match' and 'app-id' in n[2]]
+
+
+def _niri_kdl():
+    g = niri_get
+    own = {k: json_get(NIRI_PREFS, k, None) for k in NIRI_FOUND}
+    has = lambda *keys: any(own[k] is not None for k in keys)
+    L = ['// Managed by desk-settings. Delete this file (or its include in config.kdl) to roll back.',
+         'layout {', '    gaps %d' % g('gaps')]
+    if has('edge', 'edge_width', 'edge_color', 'edge_dim'):
+        for kind, name in (('ring', 'focus-ring'), ('border', 'border')):
+            L += ['    %s {' % name, '        ' + ('on' if g('edge') == kind else 'off')]
+            if g('edge') == kind:
+                L += ['        width %.1f' % (g('edge_width') / 10), '        active-color "%s"' % g('edge_color'), '        inactive-color "%s"' % g('edge_dim')]
+            L += ['    }']
+    else:
+        L += ['    focus-ring {', '        width %.1f' % (g('ring') / 10), '    }']
+    if has('width'):
+        L += ['    default-column-width {%s}' % ('' if g('width') == 'own' else ' proportion %.5f; ' % (float(g('width')) / 100))]
+    if has('center'):
+        L += ['    center-focused-column "%s"' % g('center')]
+    if has('single'):
+        L += ['    always-center-single-column %s' % str(bool(g('single'))).lower()]
+    if has('side', 'updown'):
+        L += ['    struts {', '        left %d' % g('side'), '        right %d' % g('side'), '        bottom %d' % g('updown'), '    }']
+    if g('shadow'):
+        L += ['    shadow {', '        on', '        softness %d' % g('softness'), '        spread %d' % g('spread'), '    }']
+    L += ['}', 'blur {', '    passes %d' % g('passes'), '    offset %.1f' % g('offset'),
+          '    noise %.3f' % (g('noise') / 1000), '    saturation %.2f' % (g('saturation') / 100), '}',
+          'animations {', '    slowdown %.2f' % (g('slowdown') / 100), '}']
+    if has('csd'):
+        L += ['prefer-no-csd %s' % str(bool(g('csd'))).lower()]
+    if has('corner'):
+        L += ['gestures {', '    hot-corners {', '        ' + ('top-left' if g('corner') else 'off'), '    }', '}']
+    if has('back', 'follow') or own['warp']:
+        L += ['input {']
+        L += ['    workspace-auto-back-and-forth %s' % str(bool(g('back'))).lower()] if has('back') else []
+        L += ['    focus-follows-mouse max-scroll-amount="30%"'] if own['follow'] else ['    focus-follows-mouse outputs-only=true'] if has('follow') else []      # there is no plain "off"
+        L += ['    warp-mouse-to-focus'] if own['warp'] else []
+        L += ['}']
+    if g('radius_on'):
+        L += ['window-rule {', '    geometry-corner-radius %d' % g('radius'), '    clip-to-geometry true', '}']
+    # see-through windows. What lies behind them is only frosted where that is asked for.
+    apps = {k: v for k, v in g('apps').items() if isinstance(v, (int, float))} if isinstance(g('apps'), dict) else {}
+    if g('active') < 100 or g('inactive') < 100 or g('float') or any(v < 100 for v in apps.values()):
+        L += ['window-rule {', '    draw-border-with-background false', '}']
+    for when, v in (('true', g('active')), ('false', g('inactive'))):
+        if v < 100:
+            L += ['window-rule {', '    match is-focused=%s' % when, '    opacity %.2f' % (v / 100), '}']
+    if g('float'):
+        L += ['window-rule {', '    match is-floating=true', '    opacity %.2f' % (g('float') / 100), '}']
+    if g('frost') in ('all', 'none'):
+        L += ['window-rule {', *['    exclude app-id="%s"' % a for a in (_never_frosted() if g('frost') == 'all' else ())],
+              '    background-effect { blur %s; }' % str(g('frost') == 'all').lower(), '}']
+    for app, v in apps.items():
+        L += ['window-rule {', '    match app-id=%s' % niri_quote(app), '    opacity %.2f' % (v / 100), '}']
+    return '\n'.join(L) + '\n'
+
+
+def niri_app_set(app, value):
+    """How opaque one program is, whatever the others are; None: like the others."""
+    d = dict(niri_get('apps') or {})
+    d.pop(app, None)
+    if value is not None:
+        d[app] = value
+    return niri_set('apps', d)
+
+
+def niri_forget():
+    """Back to what niri's own configuration says about frames, columns and the mouse."""
+    try:
+        old = json.loads(NIRI_PREFS.read_text())
+    except (OSError, ValueError):
+        return True
+    return niri_set_many({k: None for k in NIRI_FOUND if k in old})
+
+
+def windows_open():
+    """[(app id, its name)] of the open windows and of the programs that have a setting of their own."""
+    rc, out, _ = run(['niri', 'msg', '-j', 'windows'])
+    try:
+        ids = [w.get('app_id') for w in json.loads(out)] if rc == 0 else []
+    except (ValueError, AttributeError):
+        ids = []
+    ids = sorted({i for i in ids if i} | set(niri_get('apps') or {}))
+    return [(i, app_name(i)) for i in ids]
+
+
+def app_name(app):
+    from gi.repository import GioUnix
+    for name in (app, app.lower(), app.split('.')[-1], app.split('.')[-1].lower()):
+        try:
+            return GioUnix.DesktopAppInfo.new(name + '.desktop').get_display_name()
+        except (TypeError, AttributeError):
+            continue
+    return app
+
+
+WOBBLE = STATE / 'wobble'         # read by niri itself (niri/glass/physics.patch), about once a second
+WOBBLE_USUAL = {'drag': 100, 'swell': 100, 'jelly': 100, 'stretch': 100, 'bump': 100, 'train': 0}
+
+
+def _wobble_read():
+    """(is it switched on, how strong each physical effect of the windows is in percent)"""
+    now, was = dict(WOBBLE_USUAL), {}
+    try:
+        lines = [line.split() for line in WOBBLE.read_text().splitlines()]
+    except (OSError, ValueError):
+        return True, now
+    for words in lines:
+        try:
+            if len(words) == 1:                                # one number for everything but the last
+                now.update({k: int(float(words[0])) for k in ('drag', 'swell', 'jelly', 'stretch', 'bump')})
+            elif len(words) == 2 and words[0] in now:
+                now[words[0]] = int(float(words[1]))
+            elif len(words) == 3 and words[0] == 'was' and words[1] in now:
+                was[words[1]] = int(float(words[2]))           # switched off: niri sees zeros and passes over these lines
+        except (ValueError, OverflowError):
+            pass
+    return not was, dict(now, **was)
+
+
+def _wobble_write(on, now):
+    lines = ['%s %d' % (k, v if on else 0) for k, v in now.items()] + ([] if on else ['was %s %d' % item for item in now.items()])
+    WOBBLE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = WOBBLE.with_suffix('.tmp')
+    tmp.write_text('\n'.join(lines) + '\n')
+    os.replace(tmp, WOBBLE)
+    return True
+
+
+def wobble_all():
+    return _wobble_read()[1]
+
+
+def wobble_set(key, value):
+    on, now = _wobble_read()
+    return _wobble_write(on, dict(now, **{key: int(value)}))
+
+
+def wobble_on():
+    return _wobble_read()[0]
+
+
+def wobble_switch(on):
+    return _wobble_write(bool(on), _wobble_read()[1])
+
+
+def niri_set(key, value):
+    return niri_set_many({key: value})
+
+
+def niri_set_many(values):
+    """Store the values (None: forget it), write desk-appearance.kdl anew, have niri check it; roll everything back on failure."""
+    old_prefs = NIRI_PREFS.read_bytes() if NIRI_PREFS.exists() else None
+    old_kdl = NIRI_APP.read_bytes() if NIRI_APP.exists() else None
+    old_cfg = NIRI_CFG.read_bytes()
+
+    def put(path, data):
+        tmp = path.with_name(path.name + '.tmp')
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    try:
+        prefs = json.loads(old_prefs) if old_prefs else {}
+        prefs = {k: v for k, v in dict(prefs, **values).items() if v is not None}
+        NIRI_PREFS.parent.mkdir(parents=True, exist_ok=True)
+        put(NIRI_PREFS, json.dumps(prefs, ensure_ascii=False).encode())
+        if NIRI_INCLUDE not in old_cfg.decode():
+            snapshot(NIRI_CFG)
+            NIRI_CFG.write_text(old_cfg.decode().rstrip('\n') + '\n\n' + NIRI_INCLUDE + '\n')
+        put(NIRI_APP, _niri_kdl().encode())
+        rc, out, err = run(['niri', 'validate', '-c', str(NIRI_CFG)])
+        if rc == 0:
+            return True
+    except Exception:
+        pass
+    if NIRI_CFG.read_bytes() != old_cfg:
+        NIRI_CFG.write_bytes(old_cfg)
+    for path, old in ((NIRI_APP, old_kdl), (NIRI_PREFS, old_prefs)):
+        if old is None:
+            path.unlink(missing_ok=True)
+        else:
+            put(path, old)
+    return False
+
+
+ANIM_LABELS = {'gentle': '柔和', 'pop-drop': '弹性', 'trial-original': '原版', 'original': '原版'}
+
+
+def niri_presets():
+    """Preset name -> file, from every *.kdl next to active.kdl (so users can drop in their own)."""
+    d = NIRI_DIR / 'animation-presets'
+    return {p.stem: p.name for p in sorted(d.glob('*.kdl')) if p.name != 'active.kdl' and 'before' not in p.stem} if d.is_dir() else {}
+
+
+def niri_anim_get():
+    try:
+        cur = (NIRI_DIR / 'animation-presets/active.kdl').read_bytes()
+    except OSError:
+        return ''
+    for k, f in niri_presets().items():
+        try:
+            if (NIRI_DIR / 'animation-presets' / f).read_bytes() == cur:
+                return k
+        except OSError:
+            pass
+    return 'custom'
+
+
+def niri_anim_set(name):
+    active = NIRI_DIR / 'animation-presets/active.kdl'
+    src = NIRI_DIR / 'animation-presets' / niri_presets().get(name, '')
+    if not src.is_file():
+        return False
+    old = active.read_bytes()
+    tmp = active.with_suffix('.tmp')
+    tmp.write_bytes(src.read_bytes())
+    os.replace(tmp, active)
+    rc, _, _ = run(['niri', 'validate', '-c', str(NIRI_CFG)])
+    if rc != 0:
+        active.write_bytes(old)
+        return False
+    return True
+
+
+# ------------------------------------------------------------ health of the bar's background helpers
+COMPONENTS = [
+    dict(id='bar', name='顶栏', desc='栏本身，也负责启动其他组件', part=None, procs=['archipel/bar/bar.py']),
+    dict(id='grok', name='Grok Bot', desc='栏上的小头像和 BOT 小队面板', part='grok', procs=['grok/strip_canvas.py', 'grok/grok_island.py']),
+    dict(id='status', name='状态胶囊', desc='蓝牙、Wi-Fi、音量、亮度', part='status',
+         procs=['status-capsule/capsule_canvas.py', 'status-capsule/status_island.py']),
+    dict(id='tray', name='托盘岛', desc='▾ 托盘和中/英切换', part='tray', procs=['tray-island/tray_canvas.py', 'tray-island/tray_island.py']),
+    dict(id='media', name='媒体胶囊', desc='正在播放', part='media', procs=['media-capsule/media_canvas.py', 'media-capsule/media_island.py']),
+    dict(id='clock', name='时钟', desc='栏上时钟和日历岛', part='clock', procs=['clock-island/clock_canvas.py', 'clock-island/clock_island.py']),
+    dict(id='notion', name='日程', desc='日程胶囊（规划系统）', part='agenda', procs=['notion-now/bar_canvas.py', 'notion-now/notion_island.py']),
+    dict(id='ruler', name='中间刻度尺', desc='工作区与窗口', part='ruler', procs=['cyber-ruler/ruler.py']),
+    dict(id='notifd', name='通知服务', desc='通知弹窗、通知列表和铃铛', part=None, procs=['notifd/notifd.py']),
+]
+
+
+def _procs():
+    """[(pid, cmdline)] of this user's processes, read from /proc (pgrep -f would also match our own shells)."""
+    out = []
+    me = os.getpid()
+    for d in os.listdir('/proc'):
+        if not d.isdigit() or int(d) == me:
+            continue
+        try:
+            raw = open('/proc/%s/cmdline' % d, 'rb').read()
+        except OSError:
+            continue
+        if raw:
+            out.append((int(d), raw.replace(b'\0', b' ').decode('utf-8', 'replace').strip()))
+    return out
+
+
+def _proc_pids(pattern, procs):
+    # match a python interpreter running exactly that script, never a shell whose command mentions it
+    return [pid for pid, cmd in procs if cmd.split(' ')[0].endswith(('python3', 'python')) and pattern in cmd]
+
+
+def _drawn():
+    """The helpers that are not needed because the bar draws those parts itself in the look it has now."""
+    try:
+        import tomllib
+        own = tomllib.loads((HOUSE / 'config.toml').read_text()).get('bar') or {}
+    except (OSError, ValueError, NameError):
+        own = {}
+    face = own.get('face') or ncfg_get('bar.default.face', 'capsules')
+    if face == 'capsules':
+        return ()
+    return ('clock_canvas.py', 'bar_canvas.py', 'tray_canvas.py', 'bell_canvas.py', 'ruler.py') + (() if face == 'words' else ('strip_canvas.py',))
+
+
+def health():
+    """{component id: (state, detail)}; state is ok / off / warn."""
+    procs, drawn = _procs(), _drawn()
+    lay = [n for names in bar_layout().values() for n in names]
+    out = {}
+    for c in COMPONENTS:
+        if c['part'] and c['part'] not in lay:
+            out[c['id']] = ('warn', '没有放在栏上')
+            continue
+        missing = [p.split('/')[-1] for p in c['procs'] if p.split('/')[-1] not in drawn and not _proc_pids(p, procs)]
+        out[c['id']] = ('off', '后台进程没有运行：' + '、'.join(missing)) if missing else ('ok', '正常运行')
+    return out
+
+
+def restart_component(cid):
+    import signal
+    if cid == 'bar':
+        return run(['systemctl', '--user', 'restart', 'archipel.service'], 15)[0] == 0
+    c = next((c for c in COMPONENTS if c['id'] == cid), None)
+    if c is None:
+        return False
+    procs = _procs()
+    for p in c['procs']:
+        for pid in _proc_pids(p, procs):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+    return True                                  # the bar starts it again within a few seconds

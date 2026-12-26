@@ -1,0 +1,14 @@
+[Unit]
+Description=archipel: reminders for the schedule
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/archipel/islands/notion-now/alarm_service.py
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

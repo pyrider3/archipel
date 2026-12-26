@@ -1,0 +1,676 @@
+diff --git a/resources/archipel-glass-v1.xml b/resources/archipel-glass-v1.xml
+index bf2197e4..e4ba575b 100644
+--- a/resources/archipel-glass-v1.xml
++++ b/resources/archipel-glass-v1.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="UTF-8"?>
+ <protocol name="archipel_glass_v1">
+-  <interface name="archipel_glass_v1" version="4">
++  <interface name="archipel_glass_v1" version="5">
+     <description summary="liquid glass behind a surface">
+       The compositor draws a pane of liquid glass right below the surface: what is behind it, softened, bent at the edges and
+       carried along by a slow flow. It is made from the very frame it is shown in, so it never lags behind.
+@@ -47,5 +47,31 @@
+       <arg name="veil" type="fixed" summary="white over light glass"/>
+       <arg name="blur" type="fixed" summary="softness"/>
+     </request>
++
++    <request name="shape" since="5">
++      <description summary="one of several bodies of glass that melt together">
++        Double-buffered like set, and kept until it is sent again. While a surface has shapes, they are its glass instead of the
++        rectangle of set, whose alpha, shade and gains still count. Shapes of one group melt where they come close to each other;
++        different groups never touch. They also throw their own shadow.
++      </description>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="index" type="uint" summary="which one, 0 to 11"/>
++      <arg name="group" type="uint" summary="0, 1 or 2"/>
++      <arg name="x" type="fixed"/>
++      <arg name="y" type="fixed"/>
++      <arg name="width" type="fixed" summary="0: there is no such shape any more"/>
++      <arg name="height" type="fixed"/>
++      <arg name="radius" type="fixed"/>
++      <arg name="melt" type="fixed" summary="how far it reaches out for the others"/>
++    </request>
++
++    <request name="lend" since="5">
++      <description summary="let the bar draw the shapes of this surface">
++        The shapes become part of the glass of the bar (namespace archipel-bar) on the same output, below this surface, and melt
++        with those of the bar. Without such a bar they are drawn as if they had not been lent. Double-buffered.
++      </description>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="lent" type="uint"/>
++    </request>
+   </interface>
+ </protocol>
+diff --git a/src/layer/mapped.rs b/src/layer/mapped.rs
+index ca5c1810..5d7e25ef 100644
+--- a/src/layer/mapped.rs
++++ b/src/layer/mapped.rs
+@@ -271,6 +271,11 @@ impl MappedLayer {
+         background_effect::set_below_bar(self.surface.wl_surface(), location, bar);
+     }
+ 
++    /// The surface itself, for [`background_effect::lend`].
++    pub fn glass_surface(&self) -> &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface {
++        self.surface.wl_surface()
++    }
++
+     /// Takes the picture for the glass of this surface here, below the bar.
+     pub fn render_glass_picture<R: NiriRenderer>(
+         &self,
+diff --git a/src/niri.rs b/src/niri.rs
+index 0223ef20..69bdbb0c 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -5144,6 +5144,17 @@ impl Niri {
+             mapped.set_glass_below_bar(geo.loc.to_f64(), bar > 0);
+         }
+ 
++        // Glass that is lent to the bar is drawn with that of the bar, and melts with it.
++        let lender: Vec<_> = self
++            .layers_in_render_order(&layer_map, Layer::Overlay, false)
++            .map(|(mapped, geo)| (mapped.glass_surface(), geo.loc.to_f64()))
++            .collect();
++        let borrower = self
++            .layers_in_render_order(&layer_map, Layer::Top, false)
++            .find(|(mapped, _)| bar > 0 && mapped.is_bar())
++            .map(|(mapped, geo)| (mapped.glass_surface(), geo.loc.to_f64()));
++        crate::render_helpers::background_effect::lend(borrower, &lender);
++
+         // The overlay layer elements go next.
+         push_popups_from_layer!(Layer::Overlay);
+         push_normal_from_layer!(Layer::Overlay);
+diff --git a/src/protocols/archipel_glass.rs b/src/protocols/archipel_glass.rs
+index 1f247c8f..497518fa 100644
+--- a/src/protocols/archipel_glass.rs
++++ b/src/protocols/archipel_glass.rs
+@@ -11,7 +11,11 @@ use smithay::wayland::{Dispatch2, GlobalData, GlobalDispatch2};
+ 
+ use super::raw::archipel_glass::v1::server::archipel_glass_v1;
+ 
+-const VERSION: u32 = 4;
++const VERSION: u32 = 5;
++
++/// How many bodies of glass a surface can have, and in how many groups.
++pub const SHAPES: usize = 12;
++pub const GROUPS: usize = 3;
+ 
+ /// Set once the graphics card has accepted the shader. Until then nobody is told that there is glass, and islands draw their own.
+ static READY: AtomicBool = AtomicBool::new(false);
+@@ -59,6 +63,17 @@ impl Default for Look {
+     }
+ }
+ 
++/// One of several bodies of glass that melt together, in surface-local coordinates.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Shape {
++    pub pane: Rectangle<f64, Logical>,
++    pub radius: f32,
++    pub melt: f32,
++    pub group: usize,
++}
++
++pub type Shapes = [Option<Shape>; SHAPES];
++
+ /// Liquid glass below a surface.
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ pub struct Lens {
+@@ -73,12 +88,18 @@ pub struct Lens {
+     pub stir: f32,
+     pub cover: f32,
+     pub look: Look,
++    /// These instead of the pane.
++    pub shapes: Option<Shapes>,
++    /// The bar draws them, if there is one.
++    pub lent: bool,
+ }
+ 
+ #[derive(Debug, Clone, Copy, Default)]
+ struct LensCachedState {
+     lens: Option<Lens>,
+     look: Look,
++    shapes: Shapes,
++    lent: bool,
+ }
+ 
+ impl Cacheable for LensCachedState {
+@@ -111,6 +132,8 @@ pub fn get_lens(states: &SurfaceData) -> Option<Lens> {
+     let seconds = STEP.load(Ordering::Relaxed) as f64 / 1e9;
+     state.lens.map(|lens| Lens {
+         look: state.look,
++        shapes: state.shapes.iter().any(Option::is_some).then_some(state.shapes),
++        lent: state.lent,
+         time: if lens.time < 0. {
+             (seconds * -f64::from(lens.time) % 2000.) as f32
+         } else {
+@@ -194,6 +217,45 @@ impl<D> Dispatch2<ArchipelGlassV1, D> for GlobalData {
+                 });
+                 return;
+             }
++            archipel_glass_v1::Request::Shape {
++                surface,
++                index,
++                group,
++                x,
++                y,
++                width,
++                height,
++                radius,
++                melt,
++            } => {
++                let size = |v: f64| v.clamp(0., 16384.);
++                let place = |v: f64| v.clamp(-16384., 16384.);
++                let pane = Rectangle::new(
++                    (place(x), place(y)).into(),
++                    (size(width), size(height)).into(),
++                );
++                let most = pane.size.w.min(pane.size.h) / 2.;
++                let shape = (pane.size.w > 0. && pane.size.h > 0.).then(|| Shape {
++                    pane,
++                    radius: radius.clamp(0., most) as f32,
++                    melt: melt.clamp(0., 80.) as f32,
++                    group: (group as usize).min(GROUPS - 1),
++                });
++                with_states(&surface, |states| {
++                    let mut guard = states.cached_state.get::<LensCachedState>();
++                    if let Some(place) = guard.pending().shapes.get_mut(index as usize) {
++                        *place = shape;
++                    }
++                });
++                return;
++            }
++            archipel_glass_v1::Request::Lend { surface, lent } => {
++                with_states(&surface, |states| {
++                    let mut guard = states.cached_state.get::<LensCachedState>();
++                    guard.pending().lent = lent != 0;
++                });
++                return;
++            }
+             archipel_glass_v1::Request::Set {
+                 surface,
+                 x,
+@@ -231,6 +293,8 @@ impl<D> Dispatch2<ArchipelGlassV1, D> for GlobalData {
+                     stir: unit(stir),
+                     cover: place(cover) as f32,
+                     look: Look::default(),
++                    shapes: None,
++                    lent: false,
+                 });
+                 (surface, lens)
+             }
+diff --git a/src/render_helpers/background_effect.rs b/src/render_helpers/background_effect.rs
+index 1a084a59..9abcf38c 100644
+--- a/src/render_helpers/background_effect.rs
++++ b/src/render_helpers/background_effect.rs
+@@ -8,7 +8,7 @@ use wayland_server::protocol::wl_surface::WlSurface;
+ 
+ use crate::handlers::background_effect::get_cached_blur_region;
+ use crate::niri_render_elements;
+-use crate::protocols::archipel_glass::{get_lens, Lens};
++use crate::protocols::archipel_glass::{get_lens, Lens, Shape, Shapes, GROUPS, SHAPES};
+ use crate::render_helpers::blur::BlurOptions;
+ use crate::render_helpers::damage::ExtraDamage;
+ use crate::render_helpers::framebuffer_effect::{
+@@ -39,6 +39,32 @@ pub struct BackgroundEffect {
+     pictures: [SharedPicture; 3],
+     /// The picture is taken below the bar, see [`render_lens_picture`].
+     below_bar: bool,
++    /// Bodies of glass that melt together, one group each.
++    fused: [Fused; GROUPS],
++    /// Shapes that other surfaces lend to this one, which is the bar.
++    borrowed: Vec<Shape>,
++    /// The bar draws the shapes of this surface.
++    lent: bool,
++}
++
++#[derive(Debug)]
++struct Fused {
++    glass: FramebufferEffect,
++    picture: FramebufferEffect,
++    pictures: [SharedPicture; 3],
++    /// What it looked like last, relative to the surface.
++    shown: Option<Lens>,
++}
++
++impl Fused {
++    fn new() -> Self {
++        Self {
++            glass: FramebufferEffect::new(),
++            picture: FramebufferEffect::new(),
++            pictures: Default::default(),
++            shown: None,
++        }
++    }
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Default)]
+@@ -94,6 +120,9 @@ niri_render_elements! {
+ 
+ /// How far around the glass its edges look, in logical pixels.
+ const LENS_REACH: f64 = 84.;
++/// The same for glass that melts, and how far around it its shadow is seen.
++const FUSED_REACH: f64 = 40.;
++const FUSED_SHADOW: f64 = 36.;
+ /// The picture taken from behind grows in steps of this, so that its texture is not made anew in every frame of an animation.
+ const LENS_STEP: f64 = 64.;
+ 
+@@ -109,6 +138,9 @@ impl BackgroundEffect {
+             picture: FramebufferEffect::new(),
+             pictures: Default::default(),
+             below_bar: false,
++            fused: std::array::from_fn(|_| Fused::new()),
++            borrowed: Vec::new(),
++            lent: false,
+         }
+     }
+ 
+@@ -177,6 +209,97 @@ impl BackgroundEffect {
+         }
+     }
+ 
++    /// Pushes the bodies of glass that melt together, each group with a picture of what is behind it alone.
++    fn render_fused(
++        &mut self,
++        target: RenderTarget,
++        ns: Option<usize>,
++        lens: Lens,
++        shapes: &[Shape],
++        origin: Point<f64, Logical>,
++        scale: f64,
++        push: &mut dyn FnMut(BackgroundEffectElement),
++    ) {
++        for (group, fused) in self.fused.iter_mut().enumerate() {
++            let mut own: Shapes = [None; SHAPES];
++            let mut count = 0;
++            for shape in shapes.iter().filter(|shape| shape.group == group).take(SHAPES) {
++                own[count] = Some(*shape);
++                count += 1;
++            }
++            let Some(all) = own
++                .iter()
++                .flatten()
++                .map(|shape| shape.pane)
++                .reduce(|a, b| a.merge(b))
++            else {
++                fused.shown = None;
++                continue;
++            };
++            let now = Lens {
++                pane: all,
++                shapes: Some(own),
++                ..lens
++            };
++            if fused.shown != Some(now) {
++                if fused.shown.map(|was| was.look.blur) != Some(now.look.blur) {
++                    fused.picture.damage();
++                }
++                fused.shown = Some(now);
++                fused.glass.damage();
++            }
++
++            let reach = FUSED_SHADOW + FUSED_REACH;
++            let mut size = all.size;
++            size.w = ((size.w + 2. * reach) / LENS_STEP).ceil() * LENS_STEP;
++            size.h = ((size.h + 2. * reach) / LENS_STEP).ceil() * LENS_STEP;
++            // On whole physical pixels, or the picture would be resampled and swim.
++            let loc = (origin + all.loc - Point::from((reach, reach)))
++                .to_physical_precise_round::<_, i32>(scale)
++                .to_f64()
++                .to_logical(scale);
++            let geometry = Rectangle::new(loc, size);
++            for shape in own.iter_mut().flatten() {
++                shape.pane.loc += origin - loc;
++            }
++            let pane = Rectangle::new(
++                all.loc + origin - loc - Point::from((FUSED_SHADOW, FUSED_SHADOW)),
++                (
++                    all.size.w + 2. * FUSED_SHADOW,
++                    all.size.h + 2. * FUSED_SHADOW,
++                )
++                    .into(),
++            );
++
++            let params = || RenderParams {
++                geometry,
++                subregion: None,
++                clip: None,
++                scale,
++            };
++            let shared = &fused.pictures[target as usize];
++            let blur = BlurOptions {
++                passes: 2,
++                offset: lens.look.blur,
++            };
++            let elem = fused
++                .glass
++                .render(ns, params(), Some(blur), 0., 1.)
++                .with_lens(Lens {
++                    pane,
++                    shapes: Some(own),
++                    ..lens
++                })
++                .with_part(Part::Draw(shared.clone()));
++            push(elem.into());
++            let elem = fused
++                .picture
++                .render(ns, params(), Some(blur), 0., 1.)
++                .with_part(Part::Take(shared.clone()));
++            push(elem.into());
++        }
++    }
++
+     /// Damage the background effect, for example when a blur subregion changes.
+     pub fn damage(&mut self) {
+         self.damage.damage_all();
+@@ -380,6 +503,43 @@ pub fn set_below_bar(surface: &WlSurface, loc: Point<f64, Logical>, bar: bool) -
+     })
+ }
+ 
++/// Hands the shapes that these surfaces lend to the bar over to it.
++///
++/// Without a bar that has glass of this kind everybody draws their own.
++pub fn lend(
++    bar: Option<(&WlSurface, Point<f64, Logical>)>,
++    others: &[(&WlSurface, Point<f64, Logical>)],
++) {
++    let bar = bar.filter(|(surface, _)| {
++        with_states(surface, |states| {
++            get_lens(states).is_some_and(|lens| lens.shapes.is_some() && lens.alpha > 0.)
++        })
++    });
++    let mut borrowed = Vec::new();
++    for (surface, loc) in others {
++        with_states(surface, |states| {
++            let shapes = get_lens(states)
++                .filter(|lens| lens.lent && lens.alpha > 0. && bar.is_some())
++                .and_then(|lens| lens.shapes);
++            if let (Some(shapes), Some((_, at))) = (&shapes, bar) {
++                borrowed.extend(shapes.iter().flatten().map(|shape| {
++                    let mut shape = *shape;
++                    shape.pane.loc += *loc - at;
++                    shape
++                }));
++            }
++            let background_effect = SurfaceBackgroundEffect::get(states);
++            background_effect.0.lock().unwrap().lent = shapes.is_some();
++        });
++    }
++    if let Some((surface, _)) = bar {
++        with_states(surface, |states| {
++            let background_effect = SurfaceBackgroundEffect::get(states);
++            background_effect.0.lock().unwrap().borrowed = borrowed;
++        });
++    }
++}
++
+ /// Takes the picture for the glass of a surface at this place in the stack.
+ pub fn render_lens_picture(
+     target: RenderTarget,
+@@ -394,7 +554,7 @@ pub fn render_lens_picture(
+         let Some(lens) = get_lens(states).filter(|lens| lens.alpha > 0.) else {
+             return;
+         };
+-        if background_effect.below_bar {
++        if background_effect.below_bar && !background_effect.lent && lens.shapes.is_none() {
+             background_effect.render_lens(target, None, lens, loc, scale, (false, true), push);
+         }
+     });
+@@ -428,7 +588,21 @@ pub fn render_for_tile(
+ 
+         if let Some(lens) = get_lens(states).filter(|lens| lens.alpha > 0.) {
+             background_effect.set_lens(Some(lens));
+-            if should_block_out {
++            if should_block_out || background_effect.lent {
++                return;
++            }
++            if let Some(shapes) = lens.shapes {
++                let mut all: Vec<_> = shapes.into_iter().flatten().collect();
++                all.extend_from_slice(&background_effect.borrowed);
++                background_effect.render_fused(
++                    ctx.target,
++                    ns,
++                    lens,
++                    &all,
++                    geometry.loc + surface_off,
++                    scale,
++                    push,
++                );
+                 return;
+             }
+             let picture = !background_effect.below_bar;
+diff --git a/src/render_helpers/framebuffer_effect.rs b/src/render_helpers/framebuffer_effect.rs
+index 0ed51dc1..d588ec84 100644
+--- a/src/render_helpers/framebuffer_effect.rs
++++ b/src/render_helpers/framebuffer_effect.rs
+@@ -18,7 +18,7 @@ use smithay::utils::user_data::UserDataMap;
+ use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Transform};
+ 
+ use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
+-use crate::protocols::archipel_glass::Lens;
++use crate::protocols::archipel_glass::{Lens, SHAPES};
+ use crate::render_helpers::background_effect::RenderParams;
+ use crate::render_helpers::blur::{Blur, BlurOptions};
+ use crate::render_helpers::renderer::AsGlesFrame as _;
+@@ -127,6 +127,29 @@ impl FramebufferEffectElement {
+         self
+     }
+ 
++    /// What the shader of melting glass needs besides the uniforms of every glass.
++    fn shape_uniforms(lens: &Lens) -> Vec<Uniform<'static>> {
++        let mut out = Vec::with_capacity(2 * SHAPES);
++        for i in 0..SHAPES {
++            let shape = lens.shapes.and_then(|shapes| shapes[i]);
++            let (pane, more) = shape.map_or(([0f32; 4], (0., 0.)), |shape| {
++                let pane = shape.pane;
++                (
++                    [
++                        pane.loc.x as f32,
++                        pane.loc.y as f32,
++                        pane.size.w as f32,
++                        pane.size.h as f32,
++                    ],
++                    (shape.radius, shape.melt),
++                )
++            });
++            out.push(Uniform::new(format!("shapes[{i}]"), pane));
++            out.push(Uniform::new(format!("more[{i}]"), more));
++        }
++        out
++    }
++
+     fn lens_uniforms(
+         &self,
+         lens: &Lens,
+@@ -513,10 +536,21 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
+         );
+ 
+         if let Some(lens) = &self.lens {
+-            let Some(program) = Shaders::get_from_frame(frame).lens.clone() else {
++            let shaders = Shaders::get_from_frame(frame);
++            let program = if lens.shapes.is_some() {
++                shaders.fuse.clone()
++            } else {
++                shaders.lens.clone()
++            };
++            let Some(program) = program else {
+                 return Ok(());
+             };
+-            let uniforms = self.lens_uniforms(lens, crop, frame.transformation());
++            let mut uniforms = self
++                .lens_uniforms(lens, crop, frame.transformation())
++                .to_vec();
++            if lens.shapes.is_some() {
++                uniforms.extend(Self::shape_uniforms(lens));
++            }
+             return frame.render_texture_from_to(
+                 texture,
+                 Rectangle::from_size(texture.size().to_f64()),
+diff --git a/src/render_helpers/shaders/fuse.frag b/src/render_helpers/shaders/fuse.frag
+new file mode 100644
+index 00000000..a6cd5127
+--- /dev/null
++++ b/src/render_helpers/shaders/fuse.frag
+@@ -0,0 +1,104 @@
++#version 100
++
++//_DEFINES_
++
++// Bodies of glass that melt into each other where they come close: milky, softened, bent along the edge, with their own shadow.
++
++precision highp float;
++uniform sampler2D tex;
++uniform float alpha;
++varying vec2 v_coords;
++
++uniform float niri_scale;
++uniform vec2 geo_size;
++uniform mat3 input_to_geo;
++uniform mat3 geo_to_input;
++
++uniform vec4 pane;        // x, y, width, height of all there is to draw, with the shadow
++uniform float shade;      // 0 dark glass .. 1 light glass
++uniform float smoke;      // how much of what is behind dark glass is hidden
++uniform float veil;       // and behind light glass
++uniform vec2 bend;        // how far beyond its edge the glass looks
++uniform vec2 band;        // how far into the glass that reaches
++uniform vec2 gains;       // x: strength of the shadow, y: of the light on the edge
++uniform vec4 shapes[12];  // x, y, width, height
++uniform vec2 more[12];    // radius, how far it reaches out for the others
++
++// x: distance to the edge, negative inside; yz: which way is out
++vec3 body(vec2 p, vec4 b, float r) {
++    vec2 h = max(b.zw * 0.5, vec2(0.5));
++    vec2 c = p - b.xy - b.zw * 0.5;
++    r = min(r, min(h.x, h.y));
++    vec2 q = abs(c) - h + r;
++    vec2 m = max(q, 0.0);
++    float l = length(m);
++    vec2 n = l > 0.0 ? m / l : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
++    return vec3(min(max(q.x, q.y), 0.0) + l - r, n * vec2(c.x < 0.0 ? -1.0 : 1.0, c.y < 0.0 ? -1.0 : 1.0));
++}
++
++// Where two edges run the same way, one on the other, nothing melts: it would only make both thicker.
++vec3 melt(vec3 a, vec3 b, float k) {
++    k = max(k * clamp(1.0 - dot(a.yz, b.yz), 0.0, 1.0), 0.01);
++    float h = max(k - abs(a.x - b.x), 0.0) / k;
++    vec3 o = a.x < b.x ? a : b;
++    return vec3(o.x - h * h * k * 0.25, o.yz);
++}
++
++float edge(vec2 p) {
++    vec3 d = vec3(1e4, 0.0, 1.0);
++    for (int i = 0; i < 12; i++) {
++        if (shapes[i].z > 0.0) {
++            d = melt(d, body(p, shapes[i], more[i].x), more[i].y);
++        }
++    }
++    return d.x;
++}
++
++vec3 look(vec2 p) {
++    vec2 g = clamp(p / geo_size, 0.002, 0.998);
++    vec2 uv = clamp((geo_to_input * vec3(g, 1.0)).xy, 0.004, 0.996);
++    return texture2D(tex, uv).rgb;
++}
++
++void main() {
++    vec2 p = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
++    vec2 q = p - pane.xy;
++    if (q.x < 0.0 || q.y < 0.0 || q.x > pane.z || q.y > pane.w) {
++        gl_FragColor = vec4(0.0);
++        return;
++    }
++    float px = 1.0 / niri_scale;
++    float d = edge(p);
++
++    // the shadow, and the thickness of the glass below its lower edge
++    float ends = smoothstep(0.0, 12.0, min(min(q.x, pane.z - q.x), pane.w - q.y));
++    float soft = 0.20 * exp(-max(edge(p - vec2(0.0, 5.0)), 0.0) / 11.0) * ends;
++    float lip = 0.17 * smoothstep(1.2, -1.2, edge(p - vec2(0.0, 3.6)));
++    vec4 under = vec4(0.0, 0.0, 0.0, (1.0 - (1.0 - soft) * (1.0 - lip)) * gains.x);
++    if (d > px) {
++        gl_FragColor = under * alpha;
++        return;
++    }
++
++    vec2 e = vec2(0.8, 0.0);
++    vec2 n = vec2(edge(p + e.xy) - edge(p - e.xy), edge(p + e.yx) - edge(p - e.yx));
++    n /= max(length(n), 0.001);
++    float deep = max(-d, 0.0);
++    float rim = exp(-deep / band.x);
++    vec2 shift = n * rim * bend;
++    vec3 col = vec3(look(p + shift * 1.08).r, look(p + shift).g, look(p + shift * 0.92).b);
++    float grey = dot(col, vec3(0.3, 0.59, 0.11));
++    col = clamp(mix(vec3(grey), col, 1.25), 0.0, 1.0);
++
++    vec3 milk = mix(vec3(0.060, 0.064, 0.085), vec3(0.985, 0.988, 1.0), shade);
++    float hide = mix(smoke, veil, shade);
++    col = mix(col, milk, hide * (1.0 - 0.53 * rim));
++
++    float up = dot(n, vec2(-0.35, -0.94));
++    col += (0.30 * max(up, 0.0) + 0.06) * exp(-deep / 1.6) * gains.y;
++    col -= vec3(0.10, 0.095, 0.08) * max(-up, 0.0) * exp(-deep / 2.6) * shade;
++    col = clamp(col, 0.0, 1.0);
++
++    float in_ = smoothstep(px * 0.7, -px * 0.7, d);
++    gl_FragColor = mix(under, vec4(col, 1.0), in_) * alpha;
++}
+diff --git a/src/render_helpers/shaders/mod.rs b/src/render_helpers/shaders/mod.rs
+index 3b6b4e22..da7674c4 100644
+--- a/src/render_helpers/shaders/mod.rs
++++ b/src/render_helpers/shaders/mod.rs
+@@ -16,6 +16,7 @@ pub struct Shaders {
+     pub clipped_surface: Option<GlesTexProgram>,
+     pub postprocess_and_clip: Option<GlesTexProgram>,
+     pub lens: Option<GlesTexProgram>,
++    pub fuse: Option<GlesTexProgram>,
+     pub resize: Option<ShaderProgram>,
+     pub wobble: Option<ShaderProgram>,
+     pub gradient_fade: Option<GlesTexProgram>,
+@@ -156,7 +157,37 @@ impl Shaders {
+                 warn!("error compiling lens shader: {err:?}");
+             })
+             .ok();
+-        crate::protocols::archipel_glass::set_ready(lens.is_some());
++
++        let mut uniforms: Vec<UniformName<'static>> = vec![
++            UniformName::new("niri_scale", UniformType::_1f),
++            UniformName::new("geo_size", UniformType::_2f),
++            UniformName::new("input_to_geo", UniformType::Matrix3x3),
++            UniformName::new("geo_to_input", UniformType::Matrix3x3),
++            UniformName::new("origin", UniformType::_2f),
++            UniformName::new("pane", UniformType::_4f),
++            UniformName::new("radius", UniformType::_1f),
++            UniformName::new("shade", UniformType::_1f),
++            UniformName::new("smoke", UniformType::_1f),
++            UniformName::new("gains", UniformType::_2f),
++            UniformName::new("time", UniformType::_1f),
++            UniformName::new("stir", UniformType::_1f),
++            UniformName::new("bend", UniformType::_2f),
++            UniformName::new("band", UniformType::_2f),
++            UniformName::new("flow", UniformType::_1f),
++            UniformName::new("glint", UniformType::_1f),
++            UniformName::new("veil", UniformType::_1f),
++        ];
++        for i in 0..crate::protocols::archipel_glass::SHAPES {
++            uniforms.push(UniformName::new(format!("shapes[{i}]"), UniformType::_4f));
++            uniforms.push(UniformName::new(format!("more[{i}]"), UniformType::_2f));
++        }
++        let fuse = renderer
++            .compile_custom_texture_shader(include_str!("fuse.frag"), &uniforms)
++            .map_err(|err| {
++                warn!("error compiling fuse shader: {err:?}");
++            })
++            .ok();
++        crate::protocols::archipel_glass::set_ready(lens.is_some() && fuse.is_some());
+ 
+         let wobble = ShaderProgram::compile(
+             renderer,
+@@ -210,6 +241,7 @@ impl Shaders {
+             clipped_surface,
+             postprocess_and_clip,
+             lens,
++            fuse,
+             resize,
+             wobble,
+             gradient_fade,

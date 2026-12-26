@@ -1,0 +1,1174 @@
+diff --git a/resources/archipel-glass-v1.xml b/resources/archipel-glass-v1.xml
+new file mode 100644
+index 00000000..bf2197e4
+--- /dev/null
++++ b/resources/archipel-glass-v1.xml
+@@ -0,0 +1,51 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="archipel_glass_v1">
++  <interface name="archipel_glass_v1" version="4">
++    <description summary="liquid glass behind a surface">
++      The compositor draws a pane of liquid glass right below the surface: what is behind it, softened, bent at the edges and
++      carried along by a slow flow. It is made from the very frame it is shown in, so it never lags behind.
++    </description>
++
++    <request name="destroy" type="destructor"/>
++
++    <request name="set">
++      <description summary="place the glass">
++        Double-buffered, see wl_surface.commit. Lengths are in surface-local coordinates.
++      </description>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="x" type="fixed"/>
++      <arg name="y" type="fixed"/>
++      <arg name="width" type="fixed"/>
++      <arg name="height" type="fixed"/>
++      <arg name="radius" type="fixed"/>
++      <arg name="alpha" type="fixed"/>
++      <arg name="shade" type="fixed" summary="0 dark glass, 1 light glass"/>
++      <arg name="smoke" type="fixed" summary="strength of the tint on dark glass"/>
++      <arg name="gain_dark" type="fixed"/>
++      <arg name="gain_light" type="fixed"/>
++      <arg name="time" type="fixed" summary="of the flow, in seconds; since version 3, if negative: the compositor keeps the flow going itself, at this speed"/>
++      <arg name="stir" type="fixed" summary="0 at rest, 1 just moved"/>
++      <arg name="cover" type="fixed" summary="height of a bar at the top of the output; not 0: the glass shows what is behind the bar (namespace archipel-bar), never the bar itself. Before version 4 that was only an approximation"/>
++    </request>
++
++    <request name="unset">
++      <description summary="no glass; double-buffered"/>
++      <arg name="surface" type="object" interface="wl_surface"/>
++    </request>
++
++    <request name="tune" since="2">
++      <description summary="the character of the glass">
++        Double-buffered like set, and kept until it is sent again. Without it the glass has the values of the compositor.
++      </description>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="bend_x" type="fixed" summary="how far beyond its left and right edges the glass looks"/>
++      <arg name="bend_y" type="fixed" summary="the same for the top and the bottom"/>
++      <arg name="band_x" type="fixed" summary="how far into the pane that reaches"/>
++      <arg name="band_y" type="fixed"/>
++      <arg name="flow" type="fixed" summary="how far the flow carries the picture"/>
++      <arg name="glint" type="fixed" summary="light and shade that travel with the flow"/>
++      <arg name="veil" type="fixed" summary="white over light glass"/>
++      <arg name="blur" type="fixed" summary="softness"/>
++    </request>
++  </interface>
++</protocol>
+diff --git a/src/layer/mapped.rs b/src/layer/mapped.rs
+index 176b001e..ca5c1810 100644
+--- a/src/layer/mapped.rs
++++ b/src/layer/mapped.rs
+@@ -4,20 +4,21 @@ use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+ use smithay::backend::renderer::element::Kind;
+ use smithay::desktop::{LayerSurface, PopupKind, PopupManager};
+ use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
+-use smithay::wayland::compositor::{remove_pre_commit_hook, HookId};
++use smithay::wayland::compositor::{remove_pre_commit_hook, with_states, HookId};
+ use smithay::wayland::shell::wlr_layer::{ExclusiveZone, Layer};
+ 
+ use super::ResolvedLayerRules;
+ use crate::animation::Clock;
+ use crate::layout::shadow::Shadow;
+ use crate::niri_render_elements;
++use crate::protocols::archipel_glass;
+ use crate::render_helpers::background_effect::BackgroundEffectElement;
+ use crate::render_helpers::renderer::NiriRenderer;
+ use crate::render_helpers::shadow::ShadowRenderElement;
+ use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
+ use crate::render_helpers::surface::push_elements_from_surface_tree;
+ use crate::render_helpers::xray::XrayPos;
+-use crate::render_helpers::{background_effect, RenderCtx};
++use crate::render_helpers::{background_effect, RenderCtx, RenderTarget};
+ use crate::utils::{baba_is_float_offset, round_logical_in_physical};
+ 
+ #[derive(Debug)]
+@@ -128,6 +129,7 @@ impl MappedLayer {
+ 
+     pub fn are_animations_ongoing(&self) -> bool {
+         self.rules.baba_is_float
++            || with_states(self.surface.wl_surface(), archipel_glass::flows)
+     }
+ 
+     pub fn surface(&self) -> &LayerSurface {
+@@ -259,6 +261,41 @@ impl MappedLayer {
+         );
+     }
+ 
++    /// Is this the bar that glass does not show?
++    pub fn is_bar(&self) -> bool {
++        self.surface.namespace() == "archipel-bar"
++    }
++
++    /// See [`background_effect::set_below_bar`].
++    pub fn set_glass_below_bar(&self, location: Point<f64, Logical>, bar: bool) {
++        background_effect::set_below_bar(self.surface.wl_surface(), location, bar);
++    }
++
++    /// Takes the picture for the glass of this surface here, below the bar.
++    pub fn render_glass_picture<R: NiriRenderer>(
++        &self,
++        target: RenderTarget,
++        location: Point<f64, Logical>,
++        push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
++    ) {
++        if target.should_block_out(self.rules.block_out_from)
++            || target.should_hide(self.rules.block_out_from)
++        {
++            return;
++        }
++        let scale = Scale::from(self.scale);
++        let location = (location + self.bob_offset())
++            .to_physical_precise_round(scale)
++            .to_logical(scale);
++        background_effect::render_lens_picture(
++            target,
++            self.surface.wl_surface(),
++            location,
++            self.scale,
++            &mut |elem| push(elem.into()),
++        );
++    }
++
+     pub fn render_popups<R: NiriRenderer>(
+         &self,
+         mut ctx: RenderCtx<R>,
+diff --git a/src/niri.rs b/src/niri.rs
+index d89cfd24..0223ef20 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -165,6 +165,7 @@ use crate::niri_render_elements;
+ use crate::protocols::ext_workspace::{self, ExtWorkspaceManagerState};
+ use crate::protocols::foreign_toplevel::{self, ForeignToplevelManagerState};
+ use crate::protocols::gamma_control::GammaControlManagerState;
++use crate::protocols::archipel_glass::ArchipelGlassState;
+ use crate::protocols::mutter_x11_interop::MutterX11InteropManagerState;
+ use crate::protocols::output_management::OutputManagementManagerState;
+ use crate::protocols::screencopy::{Screencopy, ScreencopyManagerState};
+@@ -358,6 +359,7 @@ pub struct Niri {
+     pub security_context_state: SecurityContextState,
+     pub gamma_control_manager_state: GammaControlManagerState,
+     pub activation_state: XdgActivationState,
++    pub archipel_glass_state: ArchipelGlassState,
+     pub mutter_x11_interop_state: MutterX11InteropManagerState,
+     pub xx_hotkey_state: XxHotkeyManagerState,
+ 
+@@ -2841,6 +2843,7 @@ impl Niri {
+             )
+             .unwrap();
+ 
++        let archipel_glass_state = ArchipelGlassState::new::<State>(&display_handle);
+         let mutter_x11_interop_state =
+             MutterX11InteropManagerState::new::<State, _>(&display_handle, move |_| true);
+ 
+@@ -3111,6 +3114,7 @@ impl Niri {
+             security_context_state,
+             gamma_control_manager_state,
+             activation_state,
++            archipel_glass_state,
+             mutter_x11_interop_state,
+             xx_hotkey_state,
+             #[cfg(test)]
+@@ -4917,6 +4921,10 @@ impl Niri {
+         let state = self.output_state.get(output).unwrap();
+         let output_scale = Scale::from(output.current_scale().fractional_scale());
+ 
++        for mapped in self.mapped_layer_surfaces.values() {
++            mapped.set_glass_below_bar(Point::default(), false);
++        }
++
+         let push = if self.debug_draw_opaque_regions {
+             &mut move |elem| {
+                 push_opaque_regions(&elem, output_scale, push);
+@@ -5124,6 +5132,18 @@ impl Niri {
+             }};
+         }
+ 
++        // Glass near the top of the output shows what is behind the bar, not the bar.
++        let bar = (!mon.render_above_top_layer())
++            .then(|| {
++                self.layers_in_render_order(&layer_map, Layer::Top, false)
++                    .filter(|(mapped, _)| mapped.is_bar())
++                    .count()
++            })
++            .unwrap_or(0);
++        for (mapped, geo) in self.layers_in_render_order(&layer_map, Layer::Overlay, false) {
++            mapped.set_glass_below_bar(geo.loc.to_f64(), bar > 0);
++        }
++
+         // The overlay layer elements go next.
+         push_popups_from_layer!(Layer::Overlay);
+         push_normal_from_layer!(Layer::Overlay);
+@@ -5150,7 +5170,27 @@ impl Niri {
+             }
+         } else {
+             push_popups_from_layer!(Layer::Top);
+-            push_normal_from_layer!(Layer::Top);
++
++            let mut bars = 0;
++            for (mapped, geo) in self.layers_in_render_order(&layer_map, Layer::Top, false) {
++                let loc = geo.loc.to_f64();
++                mapped.render_normal(
++                    ctx.r(),
++                    None,
++                    loc,
++                    XrayPos::default().offset(loc),
++                    &mut |elem| push(elem.into()),
++                );
++                bars += usize::from(mapped.is_bar());
++                if mapped.is_bar() && bars == bar {
++                    for (glass, geo) in
++                        self.layers_in_render_order(&layer_map, Layer::Overlay, false)
++                    {
++                        let loc = geo.loc.to_f64();
++                        glass.render_glass_picture(ctx.target, loc, &mut |elem| push(elem.into()));
++                    }
++                }
++            }
+ 
+             self.layout
+                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
+@@ -5405,6 +5445,11 @@ impl Niri {
+                     .any(|mapped| mapped.are_animations_ongoing());
+             }
+ 
++            crate::protocols::archipel_glass::begin_frame(
++                target_presentation_time,
++                self.output_state[output].frame_clock.refresh_interval(),
++            );
++
+             // Render.
+             res = backend.render(self, output, target_presentation_time);
+         } else {
+diff --git a/src/protocols/archipel_glass.rs b/src/protocols/archipel_glass.rs
+new file mode 100644
+index 00000000..1f247c8f
+--- /dev/null
++++ b/src/protocols/archipel_glass.rs
+@@ -0,0 +1,242 @@
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::time::Duration;
++
++use archipel_glass_v1::ArchipelGlassV1;
++use smithay::reexports::wayland_server::{
++    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
++};
++use smithay::utils::{Logical, Rectangle};
++use smithay::wayland::compositor::{with_states, Cacheable, SurfaceData};
++use smithay::wayland::{Dispatch2, GlobalData, GlobalDispatch2};
++
++use super::raw::archipel_glass::v1::server::archipel_glass_v1;
++
++const VERSION: u32 = 4;
++
++/// Set once the graphics card has accepted the shader. Until then nobody is told that there is glass, and islands draw their own.
++static READY: AtomicBool = AtomicBool::new(false);
++
++/// The moment, in nanoseconds, for which the flow is drawn now.
++static STEP: AtomicU64 = AtomicU64::new(0);
++
++/// A frame that will be on the screen at this time is about to be drawn.
++///
++/// The flow is slow. On a fast output it takes one step in two frames, which looks the same for half the work.
++pub fn begin_frame(time: Duration, refresh: Option<Duration>) {
++    let time = time.as_nanos() as u64;
++    let refresh = refresh.map_or(0, |r| r.as_nanos() as u64);
++    let least = if refresh < 10_000_000 { refresh * 3 / 2 } else { 0 };
++    if time.abs_diff(STEP.load(Ordering::Relaxed)) >= least {
++        STEP.store(time, Ordering::Relaxed);
++    }
++}
++
++pub fn set_ready(ready: bool) {
++    READY.store(ready, Ordering::Relaxed);
++}
++
++/// The character of the glass.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Look {
++    pub bend: (f32, f32),
++    pub band: (f32, f32),
++    pub flow: f32,
++    pub glint: f32,
++    pub veil: f32,
++    pub blur: f64,
++}
++
++impl Default for Look {
++    fn default() -> Self {
++        Self {
++            bend: (14., 20.),
++            band: (46., 60.),
++            flow: 5.,
++            glint: 0.06,
++            veil: 0.24,
++            blur: 1.6,
++        }
++    }
++}
++
++/// Liquid glass below a surface.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Lens {
++    /// Surface-local rectangle of the glass.
++    pub pane: Rectangle<f64, Logical>,
++    pub radius: f32,
++    pub alpha: f32,
++    pub shade: f32,
++    pub smoke: f32,
++    pub gains: (f32, f32),
++    pub time: f32,
++    pub stir: f32,
++    pub cover: f32,
++    pub look: Look,
++}
++
++#[derive(Debug, Clone, Copy, Default)]
++struct LensCachedState {
++    lens: Option<Lens>,
++    look: Look,
++}
++
++impl Cacheable for LensCachedState {
++    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
++        *self
++    }
++
++    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
++        *into = self;
++    }
++}
++
++/// Does the glass of this surface move by itself?
++pub fn flows(states: &SurfaceData) -> bool {
++    if !states.cached_state.has::<LensCachedState>() {
++        return false;
++    }
++    let mut guard = states.cached_state.get::<LensCachedState>();
++    let state = guard.current();
++    state.look.flow > 0. && state.lens.is_some_and(|lens| lens.time < 0. && lens.alpha > 0.)
++}
++
++/// The glass that belongs to what the surface shows now.
++pub fn get_lens(states: &SurfaceData) -> Option<Lens> {
++    if !states.cached_state.has::<LensCachedState>() {
++        return None;
++    }
++    let mut guard = states.cached_state.get::<LensCachedState>();
++    let state = guard.current();
++    let seconds = STEP.load(Ordering::Relaxed) as f64 / 1e9;
++    state.lens.map(|lens| Lens {
++        look: state.look,
++        time: if lens.time < 0. {
++            (seconds * -f64::from(lens.time) % 2000.) as f32
++        } else {
++            lens.time
++        },
++        ..lens
++    })
++}
++
++pub struct ArchipelGlassState {}
++
++impl ArchipelGlassState {
++    pub fn new<D>(display: &DisplayHandle) -> Self
++    where
++        D: GlobalDispatch<ArchipelGlassV1, GlobalData> + 'static,
++    {
++        display.create_global::<D, ArchipelGlassV1, _>(VERSION, GlobalData);
++        Self {}
++    }
++}
++
++impl<D> GlobalDispatch2<ArchipelGlassV1, D> for GlobalData
++where
++    D: Dispatch<ArchipelGlassV1, GlobalData>,
++{
++    fn bind(
++        &self,
++        _state: &mut D,
++        _handle: &DisplayHandle,
++        _client: &Client,
++        manager: New<ArchipelGlassV1>,
++        data_init: &mut DataInit<'_, D>,
++    ) {
++        data_init.init(manager, GlobalData);
++    }
++
++    fn can_view(&self, _client: &Client) -> bool {
++        READY.load(Ordering::Relaxed)
++    }
++}
++
++impl<D> Dispatch2<ArchipelGlassV1, D> for GlobalData {
++    fn request(
++        &self,
++        _state: &mut D,
++        _client: &Client,
++        _resource: &ArchipelGlassV1,
++        request: <ArchipelGlassV1 as Resource>::Request,
++        _dhandle: &DisplayHandle,
++        _data_init: &mut DataInit<'_, D>,
++    ) {
++        let (surface, lens) = match request {
++            archipel_glass_v1::Request::Destroy => return,
++            archipel_glass_v1::Request::Unset { surface } => (surface, None),
++            archipel_glass_v1::Request::Tune {
++                surface,
++                bend_x,
++                bend_y,
++                band_x,
++                band_y,
++                flow,
++                glint,
++                veil,
++                blur,
++            } => {
++                // The picture taken from behind reaches 84 pixels beyond the pane.
++                let look = Look {
++                    bend: (bend_x.clamp(0., 60.) as f32, bend_y.clamp(0., 60.) as f32),
++                    band: (band_x.clamp(1., 400.) as f32, band_y.clamp(1., 400.) as f32),
++                    flow: flow.clamp(0., 12.) as f32,
++                    glint: glint.clamp(0., 1.) as f32,
++                    veil: veil.clamp(0., 1.) as f32,
++                    blur: blur.clamp(0.1, 6.),
++                };
++                with_states(&surface, |states| {
++                    states
++                        .cached_state
++                        .get::<LensCachedState>()
++                        .pending()
++                        .look = look;
++                });
++                return;
++            }
++            archipel_glass_v1::Request::Set {
++                surface,
++                x,
++                y,
++                width,
++                height,
++                radius,
++                alpha,
++                shade,
++                smoke,
++                gain_dark,
++                gain_light,
++                time,
++                stir,
++                cover,
++            } => {
++                // Nothing that a client sends may upset the renderer.
++                let size = |v: f64| v.clamp(0., 16384.);
++                let place = |v: f64| v.clamp(-16384., 16384.);
++                let unit = |v: f64| v.clamp(0., 1.) as f32;
++                let gain = |v: f64| v.clamp(0., 4.) as f32;
++                let pane = Rectangle::new(
++                    (place(x), place(y)).into(),
++                    (size(width), size(height)).into(),
++                );
++                let most = pane.size.w.min(pane.size.h) / 2.;
++                let lens = (pane.size.w >= 1. && pane.size.h >= 1.).then(|| Lens {
++                    pane,
++                    radius: radius.clamp(0., most) as f32,
++                    alpha: unit(alpha),
++                    shade: unit(shade),
++                    smoke: unit(smoke),
++                    gains: (gain(gain_dark), gain(gain_light)),
++                    time: time as f32,
++                    stir: unit(stir),
++                    cover: place(cover) as f32,
++                    look: Look::default(),
++                });
++                (surface, lens)
++            }
++        };
++        with_states(&surface, |states| {
++            states.cached_state.get::<LensCachedState>().pending().lens = lens;
++        });
++    }
++}
+diff --git a/src/protocols/mod.rs b/src/protocols/mod.rs
+index c86627a3..a7ffc715 100644
+--- a/src/protocols/mod.rs
++++ b/src/protocols/mod.rs
+@@ -1,3 +1,4 @@
++pub mod archipel_glass;
+ pub mod ext_workspace;
+ pub mod foreign_toplevel;
+ pub mod gamma_control;
+diff --git a/src/protocols/raw.rs b/src/protocols/raw.rs
+index 14712c7c..232f590f 100644
+--- a/src/protocols/raw.rs
++++ b/src/protocols/raw.rs
+@@ -1,3 +1,29 @@
++pub mod archipel_glass {
++    pub mod v1 {
++        pub use self::generated::server;
++
++        mod generated {
++            pub mod server {
++                #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables)]
++                #![allow(non_upper_case_globals, non_snake_case, unused_imports)]
++                #![allow(missing_docs, clippy::all)]
++
++                use smithay::reexports::wayland_server;
++                use wayland_server::protocol::*;
++
++                pub mod __interfaces {
++                    use smithay::reexports::wayland_server;
++                    use wayland_server::protocol::__interfaces::*;
++                    wayland_scanner::generate_interfaces!("resources/archipel-glass-v1.xml");
++                }
++                use self::__interfaces::*;
++
++                wayland_scanner::generate_server_code!("resources/archipel-glass-v1.xml");
++            }
++        }
++    }
++}
++
+ pub mod mutter_x11_interop {
+     pub mod v1 {
+         pub use self::generated::server;
+diff --git a/src/render_helpers/background_effect.rs b/src/render_helpers/background_effect.rs
+index e9168213..1a084a59 100644
+--- a/src/render_helpers/background_effect.rs
++++ b/src/render_helpers/background_effect.rs
+@@ -8,11 +8,14 @@ use wayland_server::protocol::wl_surface::WlSurface;
+ 
+ use crate::handlers::background_effect::get_cached_blur_region;
+ use crate::niri_render_elements;
++use crate::protocols::archipel_glass::{get_lens, Lens};
+ use crate::render_helpers::blur::BlurOptions;
+ use crate::render_helpers::damage::ExtraDamage;
+-use crate::render_helpers::framebuffer_effect::{FramebufferEffect, FramebufferEffectElement};
++use crate::render_helpers::framebuffer_effect::{
++    FramebufferEffect, FramebufferEffectElement, Part, SharedPicture,
++};
+ use crate::render_helpers::xray::{XrayElement, XrayPos};
+-use crate::render_helpers::RenderCtx;
++use crate::render_helpers::{RenderCtx, RenderTarget};
+ use crate::utils::region::TransformedRegion;
+ use crate::utils::surface_geo;
+ 
+@@ -28,6 +31,14 @@ pub struct BackgroundEffect {
+     corner_radius: CornerRadius,
+     blur_config: niri_config::Blur,
+     options: Options,
++    /// Liquid glass, which replaces the other effects.
++    lens: Option<Lens>,
++    /// Takes the picture for the glass, below the surface or further down.
++    picture: FramebufferEffect,
++    /// That picture. One for every target: what is blocked out for one of them must not show up through another one.
++    pictures: [SharedPicture; 3],
++    /// The picture is taken below the bar, see [`render_lens_picture`].
++    below_bar: bool,
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Default)]
+@@ -81,6 +92,11 @@ niri_render_elements! {
+     }
+ }
+ 
++/// How far around the glass its edges look, in logical pixels.
++const LENS_REACH: f64 = 84.;
++/// The picture taken from behind grows in steps of this, so that its texture is not made anew in every frame of an animation.
++const LENS_STEP: f64 = 64.;
++
+ impl BackgroundEffect {
+     pub fn new() -> Self {
+         Self {
+@@ -89,6 +105,75 @@ impl BackgroundEffect {
+             corner_radius: CornerRadius::default(),
+             blur_config: niri_config::Blur::default(),
+             options: Options::default(),
++            lens: None,
++            picture: FramebufferEffect::new(),
++            pictures: Default::default(),
++            below_bar: false,
++        }
++    }
++
++    fn set_lens(&mut self, lens: Option<Lens>) {
++        if self.lens != lens {
++            let blur = |lens: Option<Lens>| lens.map(|lens| lens.look.blur);
++            if blur(self.lens) != blur(lens) {
++                self.picture.damage();
++            }
++            self.lens = lens;
++            self.damage.damage_all();
++            self.nonxray.damage();
++        }
++    }
++
++    /// Pushes the glass, the element that takes the picture for it, or both. They are two so that a step of the flow does not
++    /// take and blur the same picture again.
++    fn render_lens(
++        &self,
++        target: RenderTarget,
++        ns: Option<usize>,
++        lens: Lens,
++        origin: Point<f64, Logical>,
++        scale: f64,
++        (glass, picture): (bool, bool),
++        push: &mut dyn FnMut(BackgroundEffectElement),
++    ) {
++        let reach = Point::from((LENS_REACH, LENS_REACH));
++        let mut size = lens.pane.size;
++        size.w = ((size.w + 2. * LENS_REACH) / LENS_STEP).ceil() * LENS_STEP;
++        size.h = ((size.h + 2. * LENS_REACH) / LENS_STEP).ceil() * LENS_STEP;
++        // On whole physical pixels, or the picture would be resampled and swim.
++        let loc = (origin + lens.pane.loc - reach)
++            .to_physical_precise_round::<_, i32>(scale)
++            .to_f64()
++            .to_logical(scale);
++        let geometry = Rectangle::new(loc, size);
++
++        let params = || RenderParams {
++            geometry,
++            subregion: None,
++            clip: None,
++            scale,
++        };
++        let shared = &self.pictures[target as usize];
++        // Soft, but still a picture.
++        let blur = BlurOptions {
++            passes: 2,
++            offset: lens.look.blur,
++        };
++        let pane = Rectangle::new(origin + lens.pane.loc - loc, lens.pane.size);
++        if glass {
++            let elem = self
++                .nonxray
++                .render(ns, params(), Some(blur), 0., 1.)
++                .with_lens(Lens { pane, ..lens })
++                .with_part(Part::Draw(shared.clone()));
++            push(elem.into());
++        }
++        if picture {
++            let elem = self
++                .picture
++                .render(ns, params(), Some(blur), 0., 1.)
++                .with_part(Part::Take(shared.clone()));
++            push(elem.into());
+         }
+     }
+ 
+@@ -278,6 +363,43 @@ pub fn damage_surface(states: &SurfaceData) {
+     }
+ }
+ 
++/// Decides whether the glass of this surface sees what is behind the bar instead of the bar.
++///
++/// `loc` is the place of the surface on the output. If this returns true, [`render_lens_picture`] has to be called right after
++/// the elements of the bar were pushed.
++pub fn set_below_bar(surface: &WlSurface, loc: Point<f64, Logical>, bar: bool) -> bool {
++    with_states(surface, |states| {
++        let below = bar
++            && get_lens(states).is_some_and(|lens| {
++                lens.cover != 0.
++                    && loc.y + lens.pane.loc.y - LENS_REACH < f64::from(lens.cover.abs())
++            });
++        let background_effect = SurfaceBackgroundEffect::get(states);
++        background_effect.0.lock().unwrap().below_bar = below;
++        below
++    })
++}
++
++/// Takes the picture for the glass of a surface at this place in the stack.
++pub fn render_lens_picture(
++    target: RenderTarget,
++    surface: &WlSurface,
++    loc: Point<f64, Logical>,
++    scale: f64,
++    push: &mut dyn FnMut(BackgroundEffectElement),
++) {
++    with_states(surface, |states| {
++        let background_effect = SurfaceBackgroundEffect::get(states);
++        let background_effect = background_effect.0.lock().unwrap();
++        let Some(lens) = get_lens(states).filter(|lens| lens.alpha > 0.) else {
++            return;
++        };
++        if background_effect.below_bar {
++            background_effect.render_lens(target, None, lens, loc, scale, (false, true), push);
++        }
++    });
++}
++
+ pub fn render_for_tile(
+     ctx: RenderCtx<GlesRenderer>,
+     ns: Option<usize>,
+@@ -304,6 +426,25 @@ pub fn render_for_tile(
+         background_effect.update_config(blur_config);
+         background_effect.update_render_elements(radius, effect, has_blur_region);
+ 
++        if let Some(lens) = get_lens(states).filter(|lens| lens.alpha > 0.) {
++            background_effect.set_lens(Some(lens));
++            if should_block_out {
++                return;
++            }
++            let picture = !background_effect.below_bar;
++            background_effect.render_lens(
++                ctx.target,
++                ns,
++                lens,
++                geometry.loc + surface_off,
++                scale,
++                (true, picture),
++                push,
++            );
++            return;
++        }
++        background_effect.set_lens(None);
++
+         if !background_effect.is_visible() {
+             return;
+         }
+diff --git a/src/render_helpers/framebuffer_effect.rs b/src/render_helpers/framebuffer_effect.rs
+index 775e400e..0ed51dc1 100644
+--- a/src/render_helpers/framebuffer_effect.rs
++++ b/src/render_helpers/framebuffer_effect.rs
+@@ -1,4 +1,5 @@
+ use std::cell::RefCell;
++use std::rc::Rc;
+ use std::sync::Once;
+ 
+ use glam::{Mat3, Vec2};
+@@ -9,12 +10,15 @@ use smithay::backend::renderer::gles::{
+     ffi, Capability, GlesError, GlesFrame, GlesRenderer, GlesTexture, Uniform,
+ };
+ use smithay::backend::renderer::utils::CommitCounter;
+-use smithay::backend::renderer::{Frame as _, FrameContext, Offscreen, Texture as _};
++use smithay::backend::renderer::{
++    ContextId, Frame as _, FrameContext, Offscreen, Texture as _,
++};
+ use smithay::gpu_span_location;
+ use smithay::utils::user_data::UserDataMap;
+ use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Transform};
+ 
+ use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
++use crate::protocols::archipel_glass::Lens;
+ use crate::render_helpers::background_effect::RenderParams;
+ use crate::render_helpers::blur::{Blur, BlurOptions};
+ use crate::render_helpers::renderer::AsGlesFrame as _;
+@@ -39,10 +43,26 @@ pub struct FramebufferEffectElement {
+     blur_options: Option<BlurOptions>,
+     noise: f32,
+     saturation: f32,
++    lens: Option<Lens>,
++    part: Part,
+ }
+ 
++/// A picture that is taken by one element and drawn by another one further up.
++pub type SharedPicture = Rc<RefCell<Option<(ContextId<GlesTexture>, Inner)>>>;
++
++/// Which part of the work an element does.
+ #[derive(Debug)]
+-struct Inner {
++pub enum Part {
++    /// Take the picture and draw the effect at the same place in the stack.
++    Whole,
++    /// Only take the picture.
++    Take(SharedPicture),
++    /// Only draw, from the picture that was taken further down.
++    Draw(SharedPicture),
++}
++
++#[derive(Debug)]
++pub struct Inner {
+     framebuffer: Option<GlesTexture>,
+     blur: Option<Blur>,
+     intermediate: Option<GlesTexture>,
+@@ -90,11 +110,72 @@ impl FramebufferEffect {
+             blur_options,
+             noise,
+             saturation,
++            lens: None,
++            part: Part::Whole,
+         }
+     }
+ }
+ 
+ impl FramebufferEffectElement {
++    pub fn with_part(mut self, part: Part) -> Self {
++        self.part = part;
++        self
++    }
++
++    pub fn with_lens(mut self, lens: Lens) -> Self {
++        self.lens = Some(lens);
++        self
++    }
++
++    fn lens_uniforms(
++        &self,
++        lens: &Lens,
++        crop: Rectangle<f64, Logical>,
++        transform: Transform,
++    ) -> [Uniform<'static>; 17] {
++        let geo = Vec2::new(self.geometry.size.w as f32, self.geometry.size.h as f32);
++        let offset = Vec2::new(crop.loc.x as f32, crop.loc.y as f32);
++        let crop_size = Vec2::new(crop.size.w as f32, crop.size.h as f32);
++        let transform_mat = Mat3::from_translation(Vec2::new(0.5, 0.5))
++            * transform.matrix()
++            * Mat3::from_translation(Vec2::new(-0.5, -0.5));
++        let input_to_geo = Mat3::from_scale(crop_size / geo)
++            * Mat3::from_translation(offset / crop_size)
++            * transform_mat;
++        let pane = lens.pane;
++
++        [
++            Uniform::new("niri_scale", self.scale),
++            Uniform::new("geo_size", (geo.x, geo.y)),
++            mat3_uniform("input_to_geo", input_to_geo),
++            mat3_uniform("geo_to_input", input_to_geo.inverse()),
++            Uniform::new(
++                "origin",
++                (self.geometry.loc.x as f32, self.geometry.loc.y as f32),
++            ),
++            Uniform::new(
++                "pane",
++                [
++                    pane.loc.x as f32,
++                    pane.loc.y as f32,
++                    pane.size.w as f32,
++                    pane.size.h as f32,
++                ],
++            ),
++            Uniform::new("radius", lens.radius),
++            Uniform::new("shade", lens.shade),
++            Uniform::new("smoke", lens.smoke),
++            Uniform::new("gains", lens.gains),
++            Uniform::new("time", lens.time),
++            Uniform::new("stir", lens.stir),
++            Uniform::new("bend", lens.look.bend),
++            Uniform::new("band", lens.look.band),
++            Uniform::new("flow", lens.look.flow),
++            Uniform::new("glint", lens.look.glint),
++            Uniform::new("veil", lens.look.veil),
++        ]
++    }
++
+     fn compute_uniforms(
+         &self,
+         crop: Rectangle<f64, Logical>,
+@@ -127,39 +208,13 @@ impl FramebufferEffectElement {
+             Uniform::new("bg_color", [0f32, 0., 0., 0.]),
+         ]
+     }
+-}
+ 
+-impl Element for FramebufferEffectElement {
+-    fn id(&self) -> &Id {
+-        &self.id
+-    }
+-
+-    fn current_commit(&self) -> CommitCounter {
+-        self.commit
+-    }
+-
+-    fn src(&self) -> Rectangle<f64, Buffer> {
+-        // We don't use src for drawing but we can use it to figure out how we were cropped.
+-        let size = self.geometry.size.to_buffer(1., Transform::Normal);
+-        Rectangle::from_size(size)
+-    }
+-
+-    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+-        self.geometry.to_physical_precise_round(scale)
+-    }
+-
+-    fn is_framebuffer_effect(&self) -> bool {
+-        true
+-    }
+-}
+-
+-impl RenderElement<GlesRenderer> for FramebufferEffectElement {
+-    fn capture_framebuffer(
++    fn capture_into(
+         &self,
+         frame: &mut GlesFrame<'_, '_>,
+         src: Rectangle<f64, Buffer>,
+         dst: Rectangle<i32, Physical>,
+-        cache: &UserDataMap,
++        inner: &mut Inner,
+     ) -> Result<(), GlesError> {
+         let _span = tracy_client::span!("FramebufferEffectElement::capture_framebuffer");
+         let location = gpu_span_location!("FramebufferEffectElement::capture_framebuffer");
+@@ -170,11 +225,6 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
+             let supports_blit = frame.capabilities().contains(&Capability::Blit);
+             let mut guard = frame.renderer();
+ 
+-            let inner = cache
+-                .get_or_insert::<RefCell<Inner>, _>(|| RefCell::new(Inner::new(guard.as_mut())));
+-            let mut inner = inner.borrow_mut();
+-            let inner = &mut *inner;
+-
+             inner.intermediate = None;
+ 
+             if !supports_blit {
+@@ -327,6 +377,59 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
+             Ok(())
+         })
+     }
++}
++
++impl Element for FramebufferEffectElement {
++    fn id(&self) -> &Id {
++        &self.id
++    }
++
++    fn current_commit(&self) -> CommitCounter {
++        self.commit
++    }
++
++    fn src(&self) -> Rectangle<f64, Buffer> {
++        // We don't use src for drawing but we can use it to figure out how we were cropped.
++        let size = self.geometry.size.to_buffer(1., Transform::Normal);
++        Rectangle::from_size(size)
++    }
++
++    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
++        self.geometry.to_physical_precise_round(scale)
++    }
++
++    fn is_framebuffer_effect(&self) -> bool {
++        true
++    }
++}
++
++impl RenderElement<GlesRenderer> for FramebufferEffectElement {
++    fn capture_framebuffer(
++        &self,
++        frame: &mut GlesFrame<'_, '_>,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        cache: &UserDataMap,
++    ) -> Result<(), GlesError> {
++        match &self.part {
++            Part::Whole => {
++                let inner = cache.get_or_insert::<RefCell<Inner>, _>(|| {
++                    RefCell::new(Inner::new(frame.renderer().as_mut()))
++                });
++                self.capture_into(frame, src, dst, &mut inner.borrow_mut())
++            }
++            Part::Take(shared) => {
++                let context = frame.context_id();
++                let mut shared = shared.borrow_mut();
++                if shared.as_ref().is_none_or(|(id, _)| *id != context) {
++                    *shared = Some((context, Inner::new(frame.renderer().as_mut())));
++                }
++                let (_, inner) = shared.as_mut().unwrap();
++                self.capture_into(frame, src, dst, inner)
++            }
++            Part::Draw(_) => Ok(()),
++        }
++    }
+ 
+     fn draw(
+         &self,
+@@ -337,14 +440,25 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
+         _opaque_regions: &[Rectangle<i32, Physical>],
+         cache: Option<&UserDataMap>,
+     ) -> Result<(), GlesError> {
+-        let Some(cache) = cache else {
+-            return Ok(());
+-        };
+-        let Some(inner) = cache.get::<RefCell<Inner>>() else {
+-            return Ok(());
++        let mut shared;
++        let mut own;
++        let inner = match &self.part {
++            Part::Whole => {
++                let Some(inner) = cache.and_then(|cache| cache.get::<RefCell<Inner>>()) else {
++                    return Ok(());
++                };
++                own = inner.borrow_mut();
++                &mut *own
++            }
++            Part::Take(_) => return Ok(()),
++            Part::Draw(picture) => {
++                shared = picture.borrow_mut();
++                match shared.as_mut() {
++                    Some((id, inner)) if *id == frame.context_id() => inner,
++                    _ => return Ok(()),
++                }
++            }
+         };
+-        let mut inner = inner.borrow_mut();
+-        let inner = &mut *inner;
+ 
+         let Some(texture) = &inner.intermediate else {
+             return Ok(());
+@@ -398,6 +512,24 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
+             clamped_dst.size.to_f64().upscale(dst_to_src).to_logical(1.),
+         );
+ 
++        if let Some(lens) = &self.lens {
++            let Some(program) = Shaders::get_from_frame(frame).lens.clone() else {
++                return Ok(());
++            };
++            let uniforms = self.lens_uniforms(lens, crop, frame.transformation());
++            return frame.render_texture_from_to(
++                texture,
++                Rectangle::from_size(texture.size().to_f64()),
++                clamped_dst,
++                damage,
++                &[],
++                frame.transformation().invert(),
++                lens.alpha,
++                Some(&program),
++                &uniforms,
++            );
++        }
++
+         let program = Shaders::get_from_frame(frame).postprocess_and_clip.clone();
+         let uniforms = program
+             .is_some()
+diff --git a/src/render_helpers/shaders/lens.frag b/src/render_helpers/shaders/lens.frag
+new file mode 100644
+index 00000000..cc2ba7ed
+--- /dev/null
++++ b/src/render_helpers/shaders/lens.frag
+@@ -0,0 +1,85 @@
++#version 100
++
++//_DEFINES_
++
++// Liquid glass: the picture behind, softened, bent at the edges and carried along by a slow flow.
++// Drawn from what is in the framebuffer at this moment, so it never lags behind.
++
++precision highp float;
++uniform sampler2D tex;
++uniform float alpha;
++varying vec2 v_coords;
++
++uniform float niri_scale;
++uniform vec2 geo_size;
++uniform mat3 input_to_geo;
++uniform mat3 geo_to_input;
++
++uniform vec2 origin;      // of the surface on the screen
++uniform vec4 pane;        // x, y, width, height of the glass in the surface
++uniform float radius;
++uniform float shade;      // 0 dark glass .. 1 light glass
++uniform float smoke;      // strength of the tint on dark glass
++uniform vec2 gains;       // brings dark / light glass to where text reads well on it
++uniform float time;
++uniform float stir;       // 0 at rest .. 1 just moved
++uniform vec2 bend;        // how far beyond its edges the glass looks
++uniform vec2 band;        // and how far into the pane that reaches
++uniform float flow;       // how far the flow carries the picture
++uniform float glint;      // light and shade that travel with it
++uniform float veil;       // white over light glass
++
++float niri_rounding_alpha(vec2 coords, vec2 size, vec4 corner_radius);
++
++// xy: where the flow carries the picture, z: the light on it
++vec3 current(vec2 p, float t) {
++    float a = p.x / 71.0 + 1.5 * sin(p.y / 88.0 + 0.43 * t) + 0.9 * sin((p.x + p.y) / 137.0 - 0.31 * t);
++    float b = p.y / 64.0 + 1.6 * sin(p.x / 97.0 - 0.37 * t) + 0.8 * sin((p.x - p.y) / 121.0 + 0.29 * t);
++    float u = 0.62 * sin(b + 0.71 * t) + 0.38 * sin(a * 0.8 - b * 0.6 - 0.53 * t);
++    float v = 0.62 * sin(a - 0.64 * t) + 0.38 * sin(a * 0.7 + b * 0.7 + 0.47 * t);
++    return vec3(u, v, cos(b + 0.71 * t) * cos(a - 0.64 * t));
++}
++
++vec3 look(vec2 p) {
++    vec2 g = clamp(p / geo_size, 0.002, 0.998);
++    // Beyond the edge of the output there is nothing: its last line goes on, or the opposite edge would show up here.
++    vec2 uv = clamp((geo_to_input * vec3(g, 1.0)).xy, 0.004, 0.996);
++    return texture2D(tex, uv).rgb;
++}
++
++void main() {
++    vec2 p = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
++    vec2 q = p - pane.xy;
++    if (q.x < 0.0 || q.y < 0.0 || q.x > pane.z || q.y > pane.w) {
++        gl_FragColor = vec4(0.0);
++        return;
++    }
++    float mask = niri_rounding_alpha(q, pane.zw, vec4(radius));
++
++    // the rounded edge squeezes in what lies beyond it
++    vec2 reach = min(band, pane.zw * 0.45);
++    vec2 most = bend * reach / band * (1.0 + 0.2 * stir);
++    vec2 near = clamp(1.0 - q / reach, 0.0, 1.0);
++    vec2 far = clamp(1.0 - (pane.zw - q) / reach, 0.0, 1.0);
++    vec2 pull = far * far * most - near * near * most;
++
++    vec3 c = current(origin + p, time);
++    vec2 shift = pull + c.xy * flow * (1.0 + 0.5 * stir);
++
++    // red and blue bend a little differently
++    vec3 col = vec3(look(p + shift * 0.93).r, look(p + shift).g, look(p + shift * 1.07).b);
++
++    float grey = (col.r + col.g + col.b) / 3.0;
++    col = clamp(vec3(grey) + (col - grey) * 1.18, 0.0, 1.0);
++    vec3 dark = col * (1.0 - 0.2 * col * col) * gains.x;
++    vec3 light = 1.0 - (1.0 - pow(col, vec3(0.75))) * gains.y;
++    col = mix(dark, light, shade);
++
++    float g = sign(c.z) * pow(abs(c.z), 1.5) * glint;
++    col = col * (1.0 - abs(g)) + max(g, 0.0);
++
++    float film = mix(smoke, veil, shade);
++    col = col * (1.0 - film) + mix(vec3(0.045, 0.055, 0.10) * smoke, vec3(veil), shade);
++
++    gl_FragColor = vec4(col, 1.0) * mask * alpha;
++}
+diff --git a/src/render_helpers/shaders/mod.rs b/src/render_helpers/shaders/mod.rs
+index 7be9b159..003a4619 100644
+--- a/src/render_helpers/shaders/mod.rs
++++ b/src/render_helpers/shaders/mod.rs
+@@ -15,6 +15,7 @@ pub struct Shaders {
+     pub shadow: Option<ShaderProgram>,
+     pub clipped_surface: Option<GlesTexProgram>,
+     pub postprocess_and_clip: Option<GlesTexProgram>,
++    pub lens: Option<GlesTexProgram>,
+     pub resize: Option<ShaderProgram>,
+     pub gradient_fade: Option<GlesTexProgram>,
+     pub blur: Option<BlurProgram>,
+@@ -126,6 +127,35 @@ impl Shaders {
+             })
+             .ok();
+ 
++        let lens = renderer
++            .compile_custom_texture_shader(
++                concat!(include_str!("lens.frag"), include_str!("rounding_alpha.frag")),
++                &[
++                    UniformName::new("niri_scale", UniformType::_1f),
++                    UniformName::new("geo_size", UniformType::_2f),
++                    UniformName::new("input_to_geo", UniformType::Matrix3x3),
++                    UniformName::new("geo_to_input", UniformType::Matrix3x3),
++                    UniformName::new("origin", UniformType::_2f),
++                    UniformName::new("pane", UniformType::_4f),
++                    UniformName::new("radius", UniformType::_1f),
++                    UniformName::new("shade", UniformType::_1f),
++                    UniformName::new("smoke", UniformType::_1f),
++                    UniformName::new("gains", UniformType::_2f),
++                    UniformName::new("time", UniformType::_1f),
++                    UniformName::new("stir", UniformType::_1f),
++                    UniformName::new("bend", UniformType::_2f),
++                    UniformName::new("band", UniformType::_2f),
++                    UniformName::new("flow", UniformType::_1f),
++                    UniformName::new("glint", UniformType::_1f),
++                    UniformName::new("veil", UniformType::_1f),
++                ],
++            )
++            .map_err(|err| {
++                warn!("error compiling lens shader: {err:?}");
++            })
++            .ok();
++        crate::protocols::archipel_glass::set_ready(lens.is_some());
++
+         let resize = compile_resize_program(renderer, include_str!("resize.frag"))
+             .map_err(|err| {
+                 warn!("error compiling resize shader: {err:?}");
+@@ -153,6 +183,7 @@ impl Shaders {
+             shadow,
+             clipped_surface,
+             postprocess_and_clip,
++            lens,
+             resize,
+             gradient_fade,
+             blur,

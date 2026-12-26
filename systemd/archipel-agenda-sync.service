@@ -1,0 +1,11 @@
+[Unit]
+Description=archipel: fetch the schedule
+After=network-online.target
+ConditionPathExists=%h/.config/notion-now/plan_url
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/share/archipel/islands/notion-now/calendar_bridge.py sync
+UMask=0077
+TimeoutStartSec=300
+NoNewPrivileges=true
