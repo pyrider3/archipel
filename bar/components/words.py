@@ -10,7 +10,7 @@ import time
 from gi.repository import Gsk, Gtk, Pango
 
 from components.agenda import Agenda
-from components.base import CanvasComponent, spawn, spawn_once
+from components.base import CanvasComponent, command_file, spawn, spawn_once
 from components.battery import Battery
 from components.bell import Bell
 from components.clock import Clock
@@ -272,17 +272,23 @@ class Time(Wordy, Clock):
     says = ('weather',)
 
     def prepare(self):
-        self.time, self.day, self.sky = Piece(28, letters=True), Piece(15.5, 800), Piece(15.5, 800)
+        self.time, self.timer, self.day, self.sky = Piece(28, letters=True), Piece(15.5, 800), Piece(15.5, 800), Piece(15.5, 800)
+        self.ind = None
 
     def springs(self):
-        return (*self.time.springs(), *self.day.springs(), *self.sky.springs())
+        return (*self.time.springs(), *self.timer.springs(), *self.day.springs(), *self.sky.springs())
 
     def renew(self):
         t = time.localtime()
-        a = self.time.set(self.bar, time.strftime('%H:%M', t))
+        ind = self.timer_state()
+        self.ind = ind
+        a = self.time.set(self.bar, self.format_time('%H:%M'))
+        tm_col = (ind[4] or self.colors['accent']) if ind else WHITE
+        tm_txt = (('🍅 ' if ind[0] == 'pm' else '⏱ ' if ind[0] == 'sw' else '⏳ ') + ind[2]) if ind else ''
+        d = self.timer.set(self.bar, tm_txt, tm_col)
         b = self.day.set(self.bar, '周%s %s' % ('一二三四五六日'[t.tm_wday], lunar_like(t.tm_mday)))
         c = self.sky.set(self.bar, self.news.weather().replace('-', '−'), PALE)
-        return a or b or c
+        return a or b or c or d
 
     def tick(self, now):
         super().tick(now)
@@ -290,8 +296,13 @@ class Time(Wordy, Clock):
             self.move_on()
 
     def width(self):
-        x = self.time.wide.x + 20
-        self.spots = [('time', 0, self.time.wide.x), ('day', x, x + self.day.wide.x)]
+        x = self.time.wide.x
+        self.spots = [('time', 0, x)]
+        if self.timer.wide.x > 1:
+            self.spots.append((self.ind[1] if self.ind else 'timer', x + 14, x + 14 + self.timer.wide.x))
+            x += 14 + self.timer.wide.x
+        x += 20
+        self.spots.append(('day', x, x + self.day.wide.x))
         x += self.day.wide.x
         if self.sky.wide.x > 1:
             self.spots.append(('sky', x + 20, x + 20 + self.sky.wide.x))
@@ -301,17 +312,22 @@ class Time(Wordy, Clock):
     def show(self, snap, x, y, h):
         c = y + h / 2
         self.width()
-        for piece, base, name in ((self.time, 10, 'time'), (self.day, 6.5, 'day'), (self.sky, 6.5, 'sky')):
+        tm_name = self.ind[1] if self.ind else 'timer'
+        for piece, base, name in ((self.time, 10, 'time'), (self.timer, 6.5, tm_name), (self.day, 6.5, 'day'), (self.sky, 6.5, 'sky')):
             at = next((s[1] for s in self.spots if s[0] == name), None)
             if at is not None:
                 piece.draw(snap, self.bar, x + at, c + base)
         self.underline(snap, x, h)
 
     def click(self, button, x, y):
-        if button == 1 and self.part(x) == 'day':
-            other = next((c for c in self.bar.all() if c.name == 'agenda'), None)
-            if other is not None:
-                return other.click(1, .5, .5)
+        if button == 1:
+            part = self.part(x)
+            if part == 'day':
+                other = next((c for c in self.bar.all() if c.name == 'agenda'), None)
+                if other is not None:
+                    return other.click(1, .5, .5)
+            if part in ('timer', 'pomodoro', 'stopwatch'):
+                return command_file(self.path / 'cmd.json', dict(cmd=part))
         super().click(button, x, y)
 
     def tooltip(self):

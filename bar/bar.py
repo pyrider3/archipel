@@ -677,7 +677,9 @@ class Bar(Gtk.Widget):
                 self.guard(self.under, self.under.scroll, steps, 'vertical' if i else 'horizontal', starts)
             elif starts:
                 argv = self.settings.bar['scroll_down' if steps > 0 else 'scroll_up']
-                if argv:
+                if isinstance(argv, str) and argv.strip():
+                    spawn(['sh', '-lc', argv.strip()])
+                elif isinstance(argv, list) and argv:
                     spawn(argv)
         return True
 
@@ -797,9 +799,8 @@ class Host:
             LS.set_exclusive_zone(window, zone)
 
     def start_services(self):
-        wanted = self.settings.mine.get('services')
         for name in SERVICES:
-            if isinstance(wanted, dict) and wanted.get(name) is False:
+            if not self.settings.service_enabled(name):
                 continue
             try:
                 self.services[name] = importlib.import_module('services.' + name).Service(self)
@@ -886,7 +887,7 @@ class Host:
                 self.reload()
             for name, service in self.services.items():
                 try:
-                    service.tick(now, self.known and not self.other_shell)
+                    service.tick(now, self.known and not self.other_shell and self.settings.service_enabled(name))
                 except Exception:
                     report('service ' + name)
         for _w, bar in list(self.bars.values()):

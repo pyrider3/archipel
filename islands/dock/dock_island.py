@@ -185,11 +185,15 @@ class Dock:
         name, self.sw = self.screen
         self.base = float(max(28, min(80, kit.option('dock.size', 46))))
         self.always = kit.option('dock.mode', 'auto') == 'always'
-        want = (self.sw, self.base, self.always)
+        self.gap = float(max(4, min(28, kit.option('dock.gap', GAP))))
+        self.grow = float(max(0, min(80, kit.option('dock.grow', int(GROW * 100))))) / 100.0
+        self.hide_delay = float(max(10, min(200, kit.option('dock.hide_delay', 45)))) / 100.0
+        self.show_empty = bool(kit.option('dock.show_empty', True))
+        want = (self.sw, self.base, self.always, self.gap, self.grow)
         if want == self.sized:
             return
         self.sized = want
-        self.h = gfx.pix.whole(int(self.base * (1 + GROW) + 92))
+        self.h = gfx.pix.whole(int(self.base * (1 + max(GROW, self.grow)) + 92))
         self.sh = next((m.get_geometry().height for m in self.win.get_display().get_monitors() if m.get_connector() == name), 1000)
         self.da.set_content_width(int(self.sw))
         self.da.set_content_height(self.h)
@@ -237,7 +241,7 @@ class Dock:
         return False
 
     def shown(self):
-        return self.always or self.pointer is not None or time.monotonic() < self.away or self.niri.empty()
+        return self.always or self.pointer is not None or time.monotonic() < self.away or (self.show_empty and self.niri.empty())
 
     # ------------------------------------------------------------------ frames
     def step(self, dt):
@@ -249,8 +253,10 @@ class Dock:
             gfx.glass_prepare()
             self.glass = True
         here = [i for i in self.icons if not i.leaving]
-        cell = self.base + GAP
-        self.wide.t = len(here) * cell + GAP + 8
+        gap = getattr(self, 'gap', GAP)
+        grow = getattr(self, 'grow', GROW)
+        cell = self.base + gap
+        self.wide.t = len(here) * cell + gap + 8
         for n, i in enumerate(here):
             i.x.t = (n - (len(here) - 1) / 2) * cell
             if not i.placed:
@@ -261,7 +267,7 @@ class Dock:
         hot = self.hit(self.pointer[0]) if px is not None else None
         for i, near in zip(self.icons, spread):
             i.here.t = 0.0 if i.leaving else 1.0
-            i.size.t = 1 + GROW * near
+            i.size.t = 1 + grow * near
             i.dot.t = 1.0 if i.windows else 0.0
             i.active.t = 1.0 if any(w.get('is_focused') for w in i.windows) else 0.0
             if i.starting and now < i.starting and i.hop.x < .02 and abs(i.hop.v) < 1:
@@ -302,13 +308,13 @@ class Dock:
     # ------------------------------------------------------------------- input
     def point(self, at):
         if at is None and self.pointer is not None:
-            self.away = time.monotonic() + .45              # do not run away at once
+            self.away = time.monotonic() + getattr(self, 'hide_delay', .45)
         self.pointer = at
         self.frames.wake()
 
     def hit(self, x):
         x -= self.sw / 2
-        cell = self.base + GAP
+        cell = self.base + getattr(self, 'gap', GAP)
         return next((i for i in self.icons if not i.leaving and abs(x - i.x.x) <= cell / 2), None)
 
     def press(self, _button, x):
@@ -414,7 +420,7 @@ class Dock:
         if a > .02 and self.tip_text:
             lay = gfx.make_layout(self.tip_text, 12.5, True, 260, 1)
             tw, th = gfx.text_size(lay)
-            bx, by = self.tip_x.x - tw / 2 - 12, y - self.base * GROW - 34 + (1 - a) * 6
+            bx, by = self.tip_x.x - tw / 2 - 12, y - self.base * getattr(self, 'grow', GROW) - 34 + (1 - a) * 6
             rrect(cr, bx, by, tw + 24, 26, 13)
             cairo.Context.set_source_rgba(cr, *gfx.two((.17, .17, .19, .95 * a), (1, 1, 1, .92 * a)))
             cairo.Context.fill(cr)

@@ -28,7 +28,55 @@ wall=$state/lock.png
 [ -r "$wall" ] || wall=
 accent=$(cat "$state/accent" 2>/dev/null || echo 3584e4)
 conf=$run/archipel-lock.conf
-sed -e "s|@WALL@|$wall|" -e "s|@ACCENT@|rgb($accent)|" "$here/hyprlock.conf" > "$conf"
+python3 - "$here/hyprlock.conf" "$conf" "$wall" "$accent" <<'PY' || sed -e "s|@WALL@|$wall|" -e "s|@ACCENT@|rgb($accent)|" "$here/hyprlock.conf" > "$conf"
+import json, re, sys
+from pathlib import Path
+src, dst, wall, accent = sys.argv[1:5]
+text = Path(src).read_text()
+try:
+    ls = json.loads((Path.home() / '.config/archipel/settings.json').read_text()).get('lockscreen') or {}
+    if not isinstance(ls, dict):
+        ls = {}
+except Exception:
+    ls = {}
+bg_src = ls.get('bg_source', 'wallpaper')
+use_wall = '' if bg_src == 'solid' else wall
+bg_hex = str(ls.get('bg_color') or '#0e0f16').lstrip('#')
+if not re.fullmatch(r'[0-9a-fA-F]{6}', bg_hex):
+    bg_hex = '0e0f16'
+text = text.replace('@WALL@', use_wall).replace('@ACCENT@', 'rgb(%s)' % accent)
+text = text.replace('color = rgb(14, 15, 22)', 'color = rgb(%s)' % bg_hex)
+fmt = str(ls.get('clock_format') or '%H:%M').replace('\n', '').strip() or '%H:%M'
+text = text.replace('date +%H:%M', 'date "+%s"' % fmt.replace('"', ''))
+csize = ls.get('clock_size')
+if isinstance(csize, (int, float)) and 48 <= csize <= 160:
+    text = text.replace('font_size = 96', 'font_size = %d' % int(csize))
+ph = str(ls.get('placeholder') or '').replace('\n', '').strip()
+if ph:
+    text = text.replace('placeholder_text = 输入密码', 'placeholder_text = ' + ph)
+if ls.get('show_date') is False:
+    text = re.sub(r'label\s*\{[^}]*星期\$1[^}]*\}', '', text, count=1)
+if ls.get('show_layout') is False:
+    text = re.sub(r'label\s*\{[^}]*\$LAYOUT[^}]*\}', '', text, count=1)
+greeting = str(ls.get('greeting') or '').replace('\n', '').strip()
+if greeting:
+    text += f"""
+label {{
+    monitor =
+    text = {greeting}
+    font_family = Noto Sans CJK SC Medium
+    font_size = 18
+    color = rgba(255, 255, 255, 0.85)
+    shadow_passes = 2
+    shadow_size = 4
+    shadow_color = rgba(0, 0, 0, 0.35)
+    position = 0, 218
+    halign = center
+    valign = bottom
+}}
+"""
+Path(dst).write_text(text)
+PY
 
 try=0
 while :; do

@@ -246,17 +246,21 @@ class Manager:
                     break
             else:
                 self.history.append(n)
-            del self.history[:-150]
+            del self.history[:-model.history_limit()]
             self.save_later()
         if app.lower() == 'kew' and self._island_routes_music():
             self._island_feed(nid, str(summary), str(body), icon)     # the ruler island announces it
             self.write_state()
             return nid
+        # Check per-app mute list (case-insensitive substring match)
+        muted = model.notif_prefs().get('muted_apps') or []
+        app_low = (app + ' ' + str(hints.get('desktop-entry', ''))).lower()
+        is_muted = any(isinstance(m, str) and m.strip() and m.strip().lower() in app_low for m in muted)
         self.unread += 1
         if self.center is not None and self.center.is_open:
             self.center.refresh(new_id=nid)
             self.unread = 0
-        elif self.dnd and urgency < CRITICAL:
+        elif (self.dnd or is_muted) and urgency < CRITICAL:
             pass
         else:
             self.presenter.show(n)

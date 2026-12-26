@@ -18,7 +18,7 @@ import grok_faces as G
 import spectrum
 import stickers as K
 from components.agenda import Agenda
-from components.base import CanvasComponent, Component, spawn, spawn_once
+from components.base import CanvasComponent, Component, command_file, spawn, spawn_once
 from components.battery import Battery
 from components.bell import Bell
 from components.clock import Clock
@@ -232,6 +232,7 @@ class Sun(Sticky, Clock):
         self.rays.calm = True
         self.face = self.add(Body(K.sun(False, self.night), 18))
         self.hour, self.minute = Word(self, 25.5, CREAM, -.6), Word(self, 25.5, CREAM, -.6)
+        self.timer_word, self.ind, self.ind_key = Word(self, 16, YELLOW, -.4), None, None
         self.colon = [self.add(Body(K.ball(2.5, PINK), 0, off=o)) for o in (-4.6, 5.2)]
         self.later(self.to_second(), self.second)
         self.later(3000, self.blink)
@@ -260,31 +261,56 @@ class Sun(Sticky, Clock):
     def renew(self):
         t = time.localtime()
         a, b = time.strftime('%H', t), time.strftime('%M', t)
-        if (a, b) == (self.hour.text, self.minute.text):
-            return
+        ind = self.timer_state()
+        ind_key = (ind[0], ind[2], ind[4]) if ind else None
+        if (a, b, ind_key) == (self.hour.text, self.minute.text, self.ind_key):
+            return False
         first = self.hour.text == ''
-        self.hour.set(a, first=first)
-        self.minute.set(b, first=first)
+        time_changed = (a, b) != (self.hour.text, self.minute.text)
+        self.ind, self.ind_key = ind, ind_key
+        if time_changed:
+            self.hour.set(a, first=first)
+            self.minute.set(b, first=first)
+        if ind:
+            col = ind[4] or SKY
+            self.timer_word.set(ind[2], color=col, first=self.fresh)
+        elif self.timer_word.text:
+            self.timer_word.set('', first=self.fresh)
         if self.dark() != self.night:
             self.night = self.dark()
             self.rays.pic, self.face.pic = K.rays(self.night), K.sun(False, self.night)
         self.place()
-        if not first:
+        if not first and time_changed:
             self.glow((self.hour.x + self.wide.t) / 2, YELLOW, 120, .8, .7)
             self.rays.r.v += 300
             self.face.kick(90)
+        return True
 
     def place(self):
         x = self.hour.place(40)
         for b in self.colon:
             b.x.snap(x + 5.5)
         end = self.minute.place(x + 11)
-        self.wide.t = 51 + 4 * (max(K.advance(d, 25.5) for d in '0123456789') - .6)      # the neighbours stay where they are
+        base_w = 51 + 4 * (max(K.advance(d, 25.5) for d in '0123456789') - .6)      # the neighbours stay where they are
         self.spots = [('time', 0, end)]
+        if self.timer_word.text:
+            tend = self.timer_word.place(base_w + 10)
+            self.spots.append((self.ind[1] if self.ind else 'timer', base_w + 6, tend))
+            self.wide.t = tend
+        else:
+            self.wide.t = base_w
+
+    def click(self, button, x, y):
+        if button == 1:
+            part = self.part(x)
+            if part in ('timer', 'pomodoro', 'stopwatch'):
+                return command_file(self.path / 'cmd.json', dict(cmd=part))
+        super().click(button, x, y)
 
     def tick(self, now):
         super().tick(now)
-        self.renew()
+        if self.renew():
+            self.move_on()
 
     def lamps(self):
         return ((56, YELLOW, 110, .55),)

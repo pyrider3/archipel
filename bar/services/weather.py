@@ -52,11 +52,11 @@ class Service:
 
     def place(self):
         """(latitude, longitude), the name of a city that has to be looked up first, or None."""
-        mine = table(self.host.settings.mine.get('weather'))
+        mine = dict(table(self.host.settings.store.get('weather')), **table(self.host.settings.mine.get('weather')))
         cached = read_json(PLACE)
         city = table(self.host.settings.store.get('location')).get('address')
         city = city.strip() if isinstance(city, str) else ''
-        if 'latitude' in mine and 'longitude' in mine:
+        if mine.get('latitude') not in (None, '') and mine.get('longitude') not in (None, ''):
             src = mine
         elif city and city != cached.get('address'):
             return city
@@ -67,6 +67,11 @@ class Service:
         except (KeyError, TypeError, ValueError):
             return None
 
+    def interval(self):
+        w = dict(table(self.host.settings.store.get('weather')), **table(self.host.settings.mine.get('weather')))
+        mins = w.get('interval_min')
+        return max(300, min(7200, int(float(mins) * 60))) if isinstance(mins, (int, float)) and mins > 0 else EVERY
+
     def tick(self, now, alone):
         place = self.place()
         if place != self.last:                         # another city: do not wait for the old weather to grow old
@@ -75,7 +80,7 @@ class Service:
         self.known = True
         if not alone or self.busy or now < self.next or place is None:
             return
-        if not self.force and time.time() - self.fetched(FILE) < EVERY and not isinstance(place, str):
+        if not self.force and time.time() - self.fetched(FILE) < self.interval() and not isinstance(place, str):
             self.next = now + 60
             return
         self.busy, self.force = True, False

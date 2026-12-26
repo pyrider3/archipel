@@ -66,7 +66,7 @@ def fit(w, h):
         return False
     room = w - SIDE_W - 52
     PW, PH, VIEW_BOT, CW = w, h, h - 14.0, min(room, WIDEST)
-    CAT_H = max(34.0, min(46.0, (h - SIDE_TOP - 44) / len(ds_pages.CATEGORIES)))
+    CAT_H = max(28.0, min(46.0, (h - SIDE_TOP - 44) / len(ds_pages.CATEGORIES)))
     CX0 = SIDE_W + 24 + (room - CW) / 2
     return True
 
@@ -370,6 +370,41 @@ def draw_icon(cr, name, cx, cy, s, col):
         cr.move_to(-s * .4, s * .4)
         cr.line_to(s * .15, -s * .15)
         cr.stroke()
+    elif name == 'lock':
+        rrect(cr, -s * .38, -s * .06, s * .76, s * .52, s * .12)
+        cr.stroke()
+        cr.arc(0, -s * .06, s * .24, math.pi, 0)
+        cr.stroke()
+        cr.arc(0, s * .19, s * .07, 0, math.tau)
+        cr.fill()
+    elif name == 'shortcut':
+        rrect(cr, -s * .46, -s * .46, s * .34, s * .34, s * .09)
+        rrect(cr, s * .12, -s * .46, s * .34, s * .34, s * .09)
+        rrect(cr, -s * .46, s * .12, s * .34, s * .34, s * .09)
+        rrect(cr, s * .12, s * .12, s * .34, s * .34, s * .09)
+        cr.stroke()
+        rrect(cr, -s * .14, -s * .14, s * .28, s * .28, s * .04)
+        cr.stroke()
+    elif name == 'layers':
+        cr.move_to(0, -s * .46)
+        cr.line_to(s * .48, -s * .2)
+        cr.line_to(0, s * .06)
+        cr.line_to(-s * .48, -s * .2)
+        cr.close_path()
+        cr.stroke()
+        for dy in (s * .18, s * .36):
+            cr.move_to(-s * .46, dy - s * .14)
+            cr.line_to(0, dy + s * .1)
+            cr.line_to(s * .46, dy - s * .14)
+            cr.stroke()
+    elif name == 'sparkle':
+        cr.move_to(0, -s * .48)
+        cr.curve_to(s * .06, -s * .1, s * .1, -s * .06, s * .48, 0)
+        cr.curve_to(s * .1, s * .06, s * .06, s * .1, 0, s * .48)
+        cr.curve_to(-s * .06, s * .1, -s * .1, s * .06, -s * .48, 0)
+        cr.curve_to(-s * .1, -s * .06, -s * .06, -s * .1, 0, -s * .48)
+        cr.close_path()
+        cr.stroke()
     else:
         rrect(cr, -s * .48, -s * .38, s * .96, s * .64, s * .14)
         cr.stroke()
@@ -390,6 +425,8 @@ class App:
         self.closing = False
         # sidebar = categories; each category's pages are tabs. self.flat lists every page (search, keys, DS_PAGE).
         self.cats = ds_pages.CATEGORIES            # [(cat_key, title, icon, [(page_key, tab_label, builder)])]
+        global CAT_H
+        CAT_H = max(28.0, min(46.0, (PH - SIDE_TOP - 44) / max(1, len(self.cats))))
         self.flat, self.cat_of = [], []
         for ci, (_ck, _ct, cicon, subs) in enumerate(self.cats):
             for key, tab, b in subs:
@@ -1026,6 +1063,15 @@ class App:
         row = self.entry_row
         text = entry.get_text().strip()
         self.close_entry()
+        if row is not None and getattr(row, 'is_hex', False):
+            import theme_engine as TE
+            if text:
+                hx = TE.normalize_hex(text)
+                if not hx:
+                    self.toast('颜色格式不对，请输入类似 #3584e4 的 6 位色号')
+                    self.start_frames()
+                    return
+                text = hx
         if row is not None and text != row.value:
             old = row.value
             row.value = text

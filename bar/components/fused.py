@@ -12,7 +12,7 @@ import grok_faces as G
 import spectrum
 import stickers as K
 from components.agenda import Agenda
-from components.base import Component, spawn_once
+from components.base import Component, command_file, spawn_once
 from components.battery import Battery
 from components.bell import Bell
 from components.clock import Clock
@@ -126,6 +126,8 @@ class Hours(Solid, Clock):
 
     def prepare(self):
         self.word, self.beside = F.word(self, 20.5, 900, self.ink), F.word(self, 13, 700, self.soft)
+        self.timer_word = F.word(self, 14.5, 900, self.ink)
+        self.ring_body, self.ind, self.ind_key = None, None, None
         self.form = ('%-I' if self.on('twelve', False) else '%H') + (':%M:%S' if self.on('seconds', False) else ':%M')
 
     def rises(self, spot):
@@ -141,18 +143,80 @@ class Hours(Solid, Clock):
         return '  '.join(w for w in words if w)
 
     def renew(self):
-        now, aside = time.strftime(self.form), self.aside()
-        if (now, aside) == (self.word.text, self.beside.text):
+        now, aside, ind = self.format_time(self.form), self.aside(), self.timer_state()
+        ind_key = (ind[0], ind[2], round(ind[3] * 60), ind[4]) if ind else None
+        if (now, aside, ind_key) == (self.word.text, self.beside.text, self.ind_key):
             return False
+        self.ind, self.ind_key = ind, ind_key
         self.word.set(now, first=self.word.text == '', wait=0, pace=.05)
         self.beside.set(aside, first=self.fresh, wait=.05, pace=.02)
+        if ind:
+            kind, _cmd, text, frac, col = ind
+            ring_col = col or self.blue
+            pic = F.ring(frac, ring_col, self.ink, spin=kind == 'sw')
+            if self.ring_body is None:
+                self.ring_body = self.add(Body(pic, 0, pop=not self.fresh))
+                self.ring_body.fresh = True
+            else:
+                self.ring_body.pic = pic
+            if kind != 'sw':
+                self.ring_body.r.snap(0)
+            if kind != 'done':
+                self.ring_body.pale = 1.0
+            self.ring_body.twin = F.ring(frac, ON, ON, spin=kind == 'sw')
+            had = bool(self.timer_word.text)
+            self.timer_word.set(text, color=ring_col if kind == 'done' else self.ink,
+                                first=self.fresh, wait=0, pace=0 if had else .02)
+            if kind != 'done':
+                for b in self.timer_word.bodies:
+                    b.pale = 1.0
+        else:
+            if self.ring_body is not None:
+                self.drop(self.ring_body)
+                self.ring_body = None
+            if self.timer_word.text:
+                self.timer_word.set('', first=self.fresh, wait=0, pace=.015)
         self.place()
         return True
 
     def place(self):
         x = self.word.place(0)
-        self.wide.t = self.beside.place(x + 8) if self.beside.text else x
-        self.spots = [('time', 0, self.wide.t)]
+        if self.beside.text:
+            x = self.beside.place(x + 8)
+        self.spots = [('time', 0, x)]
+        if self.ind and self.ring_body is not None:
+            rx = x + 18
+            if getattr(self.ring_body, 'fresh', False):
+                self.ring_body.x.snap(rx)
+                self.ring_body.fresh = False
+            self.ring_body.x.t = rx
+            end = self.timer_word.place(rx + 12)
+            self.spots.append((self.ind[1], x + 6, end))
+            x = end
+        self.wide.t = x
+
+    def lively(self):
+        return bool(self.ind and self.ind[0] in ('sw', 'done'))
+
+    def live(self, now, dt):
+        if self.ring_body is None or not self.ind:
+            return
+        kind = self.ind[0]
+        if kind == 'sw':
+            self.ring_body.r.snap((self.ring_body.r.x + dt * 180) % 360)
+        elif self.ring_body.r.x:
+            self.ring_body.r.snap(0)
+        pale = (.55 + .45 * math.sin(now * 7)) if kind == 'done' else 1.0
+        self.ring_body.pale = pale
+        for b in self.timer_word.bodies:
+            b.pale = pale
+
+    def click(self, button, x, y):
+        if button == 1:
+            part = self.part(x)
+            if part in ('timer', 'pomodoro', 'stopwatch'):
+                return command_file(self.path / 'cmd.json', dict(cmd=part))
+        super().click(button, x, y)
 
     def tick(self, now):
         super().tick(now)
@@ -160,8 +224,15 @@ class Hours(Solid, Clock):
             self.move_on()
 
     def tooltip(self):
+        lines = []
+        if self.ind:
+            label = {'pm': '番茄钟', 'tm': '计时器', 'sw': '秒表', 'done': '计时结束'}[self.ind[0]]
+            lines.append('%s %s' % (label, self.ind[2]))
         w = self.news.weather()
-        return (w + '\n' if w else '') + '点一下打开时钟、计时器和日历'
+        if w:
+            lines.append(w)
+        lines.append('点一下打开时钟、计时器和日历')
+        return '\n'.join(lines)
 
 
 class Next(Solid, Agenda):

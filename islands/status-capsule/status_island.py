@@ -1141,6 +1141,7 @@ class StatusIsland:
         pw = (self.sw.x - cr_[2]) / max(1.0, PAGE_W[self.page] * UI - cr_[2])
         ph = (self.sh.x - self.cap_h) / max(1.0, self.page_size()[1] * UI - self.cap_h)
         self.ca.t = 1.0 if (self.is_open and min(pw, ph) > .78) else 0.0
+        self.ca.o = 18.0 if self.is_open else 34.0
         # displayed slider values ease toward the real ones
         self.disp['vol'].t = 0 if self.s.get('muted') else float(self.s.get('vol') or 0)
         self.disp['mic'].t = 0 if self.mic_muted else float(self.mic or 0)
@@ -1163,7 +1164,8 @@ class StatusIsland:
         # keep data fresh while open
         if self.is_open and int(self.t * 10) % 120 == 0 and self.page in ('volume',):
             pass
-        if closing and not busy:
+        if closing and (not busy or (abs(self.sw.x - cr_[2]) < .5 and abs(self.sh.x - self.cap_h) < .5
+                                     and abs(self.sx.x - tx) < .5 and self.ca.x < .02)):
             self.win.set_visible(False)
             gfx.glass_gone()
             self.catcher.set_visible(False)

@@ -810,10 +810,10 @@ def page_home(app):
             st['summary'] = ' · '.join(parts)
         ui_do(app, apply)
 
-    links = Links([('wallpaper', '壁纸', '换一张桌面背景', 'image'), ('style', '整体风格', '黑色岛、通透液态、Material', 'palette'),
-                   ('parts', '顶栏', '每一块单独设，拖着换位置', 'bar'), ('glass', '窗口透明', '透明、磨砂、单独设应用', 'window'),
-                   ('display', '显示', '缩放、刷新率', 'monitor'), ('sound', '声音', '输出设备、麦克风', 'speaker'),
-                   ('power', '电源与电池', '充电上限、熄屏', 'battery'), ('input', '键盘与触控板', '速度、轻点、输入法', 'keyboard'),
+    links = Links([('theme', '主题色盘', '预设色盘、壁纸取色、深浅色', 'palette'), ('wallpaper', '壁纸', '多屏壁纸与幻灯片轮播', 'image'),
+                   ('style', '整体风格', '黑色岛、通透液态、Material', 'sparkle'), ('parts', '顶栏', '每一块单独设，拖着换位置', 'bar'),
+                   ('rules', '窗口规则', '按应用浮动、列宽、模糊、圆角', 'window'), ('lock', '锁屏', '模糊、时钟格式、欢迎语', 'lock'),
+                   ('shortcuts', '快捷键', '查看与自定义 niri 快捷键', 'shortcut'), ('presets', '配置方案', '保存切换方案、导出与回滚', 'layers'),
                    ('diag', '运行状态', '栏上组件是否正常', 'pulse')],
                   lambda k: go(k)())
     live(app, 'home', refresh, 3)

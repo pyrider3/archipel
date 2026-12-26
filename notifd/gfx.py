@@ -101,6 +101,21 @@ class Theme:
         self.accent = hex_rgb(d.get('accent'), self.accent)
         self.text = hex_rgb(d.get('text'), self.text)
         self.bg = hex_rgb(d.get('bg'), self.bg)
+        self.danger = (1.0, .36, .38)
+        # Optional explicit color overrides from settings.json (empty by default)
+        try:
+            col = json.loads((Path.home() / '.config/archipel/settings.json').read_text()).get('colors')
+            if isinstance(col, dict):
+                if isinstance(col.get('accent'), str) and col['accent'].startswith('#'):
+                    self.accent = hex_rgb(col['accent'], self.accent)
+                if isinstance(col.get('text'), str) and col['text'].startswith('#'):
+                    self.text = hex_rgb(col['text'], self.text)
+                if isinstance(col.get('bg'), str) and col['bg'].startswith('#'):
+                    self.bg = hex_rgb(col['bg'], self.bg)
+                if isinstance(col.get('error'), str) and col['error'].startswith('#'):
+                    self.danger = hex_rgb(col['error'], self.danger)
+        except (OSError, ValueError, AttributeError):
+            pass
         # desk settings can pin an accent for every island instead of following the theme
         try:
             own = json.loads((Path.home() / '.local/state/desk-style/style.json').read_text()).get('accent')
@@ -108,7 +123,6 @@ class Theme:
             own = None
         if isinstance(own, str) and own.startswith('#'):
             self.accent = hex_rgb(own, self.accent)
-        self.danger = (1.0, .36, .38)
         c = paper()
         if c:
             self.accent, self.text, self.bg, self.danger = c['primary'], c['text'], c['panel'], c['error']
@@ -968,10 +982,31 @@ def _prepare(force):
 
 def solid_fill(cr):
     """Fill the current path in the colour of the bar, if that is black and this island a part of it."""
-    solid = (joined() or {}).get('solid')
+    info = joined()
+    solid = info and info.get('solid')
     if solid:
         cr.set_source_rgb(*(int(solid[i:i + 2], 16) / 255 for i in (1, 3, 5)))
         cr.fill()
+        if _join['told'] and _join['w'] > 0:
+            # The bar is already bringing its own component back on top of its own black: keep that slot clear so it fades in smoothly.
+            fade = 1.0 if _join['shared'] else clamp((time.monotonic() - _join['back_at']) / .045)
+            if fade > .01:
+                pad = 3.5 * info.get('k', 1.0)
+                sx, sy = info['l'] + pad - _glass['ox'], info['top'] + 1.0 - _glass['oy']
+                sw, sh = info['r'] - info['l'] - 2 * pad, info['high'] - 2.0
+                if sw > 1 and sh > 1:
+                    m = cr.get_matrix()
+                    try:
+                        m.invert()
+                        (ux0, uy0), (ux1, uy1) = m.transform_point(sx, sy), m.transform_point(sx + sw, sy + sh)
+                        cr.save()
+                        rrect(cr, ux0, uy0, ux1 - ux0, uy1 - uy0, min(8.0, (uy1 - uy0) / 2))
+                        cr.set_operator(cairo.OPERATOR_DEST_OUT)
+                        cr.set_source_rgba(0, 0, 0, fade)
+                        cr.fill()
+                        cr.restore()
+                    except cairo.Error:
+                        pass
     cr.new_path()
 
 
@@ -999,9 +1034,11 @@ def panel_fill(cr, black=(.016, .016, .022), rim=.07):
             return
         cr.new_path()
         cr.append_path(body)
-    cr.set_source_rgb(*black)
+    use = THEME.bg if sum(THEME.bg) > .03 else black
+    cr.set_source_rgb(*use)
     cr.fill_preserve()
-    cr.set_source_rgba(1, 1, 1, rim)
+    rim_col = (0, 0, 0) if sum(use) > 1.5 else (1, 1, 1)
+    cr.set_source_rgba(*rim_col, rim)
     cr.set_line_width(1)
     cr.stroke()
 
@@ -1814,7 +1851,7 @@ class Lens:
 # The bar makes room for the island and draws its glass together with its own, so that both melt; the island draws only what is
 # on it. All that needs is told over a socket that stays open for as long as the island is there.
 _join = dict(on=False, sock=None, name='', w=0.0, info=None, shared=False, went=False, left=False, told=False, body=False,
-             rect=None, at=0.0, stir=1.0)
+             rect=None, at=0.0, back_at=0.0, stir=1.0)
 
 
 def join(name, w=0.0, shared=False):
@@ -1845,7 +1882,7 @@ def join(name, w=0.0, shared=False):
         _unjoin()
         return None
     if not j['on'] or j['left']:
-        j.update(went=False, told=False, rect=None, stir=1.0)
+        j.update(went=False, told=False, back_at=0.0, rect=None, stir=1.0)
     j.update(on=True, left=False, name=name, w=w, info=info, shared=shared)
     _live_stop()
     _liq.update(src=(), map=None, light=info['light'], turned=-9.0, inks={}, chosen=None)
@@ -1876,6 +1913,7 @@ def back():
     """It is nearly there: what stands on the bar may show again."""
     if _join['on'] and _join['left'] and not _join['told']:
         _join['told'] = True
+        _join['back_at'] = time.monotonic()
         _tell(dict(done=_join['shared']))
 
 

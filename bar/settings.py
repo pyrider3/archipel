@@ -155,7 +155,8 @@ class Settings:
         self.colors.update(self.paper())
         if self.look[0]:
             self.bar['capsule_opacity'] = 1.0                   # Material is never see-through
-        self.plain = dict(self.colors, **table(self.mine.get('colors')))      # for the islands: a look of the bar is not theirs
+        store_colors = {k: v for k, v in table(self.store.get('colors')).items() if isinstance(v, str) and v.startswith('#') and len(v) == 7}
+        self.plain = dict(self.colors, **store_colors, **table(self.mine.get('colors')))      # for the islands: a look of the bar is not theirs
         if words:
             self.colors.update(bg=self.paper(True).get('surface', WORDS['bg']), text='#ffffff')      # light words: always on dark
         elif face == 'stickers':
@@ -171,6 +172,7 @@ class Settings:
                 self.colors.update(text='#f5f6fa', soft='#a5a7b2')
         if 'soft' not in self.colors:
             self.colors['soft'] = '#8a8c96'
+        self.colors.update(store_colors)
         self.colors.update(table(self.mine.get('colors')))
 
     def table(self, *path):
@@ -217,7 +219,8 @@ class Settings:
     def layout(self, output):
         """{'start','center','end'}: lists of component names, for one monitor."""
         out = dict(LAYOUT)
-        for src in (table(self.store.get('layout')), table(self.mine.get('layout')), table(table(self.mine.get('output')).get(output))):
+        for src in (table(self.store.get('layout')), table(table(self.store.get('output')).get(output)),
+                    table(self.mine.get('layout')), table(table(self.mine.get('output')).get(output))):
             out.update({k: src[k] for k in out if isinstance(src.get(k), list)})
         if not any('record' in names for names in out.values()):          # it only shows itself while something is recorded
             out['end'] = ['record', *out['end']]
@@ -236,7 +239,18 @@ class Settings:
         os.replace(tmp, STORE)
 
     def enabled(self, output):
-        return table(table(self.mine.get('output')).get(output)).get('enabled', True)
+        mine = table(table(self.mine.get('output')).get(output))
+        if 'enabled' in mine:
+            return bool(mine['enabled'])
+        stored = table(table(self.store.get('output')).get(output))
+        return bool(stored.get('enabled', True))
+
+    def service_enabled(self, name):
+        mine = table(self.mine.get('services'))
+        if name in mine:
+            return mine[name] is not False
+        stored = table(self.store.get('services'))
+        return stored.get(name, True) is not False
 
     def custom(self, name):
         """The description of a component made by the user (or one of ours that is made the same way), or None."""

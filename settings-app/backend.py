@@ -199,27 +199,39 @@ WALLS = HOME / 'Pictures/wall'
 IMAGES = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp')
 
 
-def wall_get():
+def wall_get(output=None):
+    if output:
+        return ncfg_get('wallpaper.monitors."%s".path' % output, '')
     return ncfg_get('wallpaper.default.path', '')
 
 
-def wall_set(path):
-    return ncfg_set('wallpaper', {'default': {'path': str(path)}})             # for every monitor
+def wall_set(path, output=None):
+    if output:
+        return ncfg_set('wallpaper.monitors."%s".path' % output, str(path))
+    return ncfg_set('wallpaper.default.path', str(path))
 
 
-def wall_step(how):
+def wall_clear_monitor(output):
+    mons = dict(ncfg_get('wallpaper.monitors') or {})
+    if output in mons:
+        mons.pop(output, None)
+        return ncfg_set('wallpaper.monitors', mons)
+    return True
+
+
+def wall_step(how, output=None):
     """'next', 'previous' or 'random' picture of the folder."""
     import random
     files = sorted(str(p) for p in WALLS.rglob('*') if p.suffix.lower() in IMAGES) if WALLS.exists() else []
     if not files:
         return ''
-    cur = wall_get()
+    cur = wall_get(output) or wall_get()
     if how == 'random':
         new = random.choice([f for f in files if f != cur] or files)
     else:
         at = files.index(cur) if cur in files else -1
         new = files[(at + (1 if how == 'next' else -1)) % len(files)]
-    wall_set(new)
+    wall_set(new, output)
     return new
 
 
@@ -331,7 +343,7 @@ NIRI_PREFS = HOUSE / 'niri-appearance.json'
 NIRI_INCLUDE = 'include optional=true "desk-appearance.kdl"'
 NIRI_DEFAULTS = {'gaps': 10, 'ring': 1, 'shadow': False, 'softness': 50, 'spread': 0, 'radius_on': False, 'radius': 12,
                  'passes': 4, 'offset': 5, 'noise': 15, 'saturation': 125, 'slowdown': 100,
-                 'active': 100, 'inactive': 100, 'float': 0, 'frost': 'keep', 'apps': {}}
+                 'active': 100, 'inactive': 100, 'float': 0, 'frost': 'keep', 'apps': {}, 'rules': {}, 'binds': {}}
 # what is only written once it has been changed here; until then the rest of niri's configuration decides, and niri_get() says what
 NIRI_FOUND = ('edge', 'edge_width', 'edge_color', 'edge_dim', 'width', 'center', 'single', 'side', 'updown', 'csd', 'follow', 'warp', 'corner', 'back')
 
@@ -535,7 +547,131 @@ def _niri_kdl():
               '    background-effect { blur %s; }' % str(g('frost') == 'all').lower(), '}']
     for app, v in apps.items():
         L += ['window-rule {', '    match app-id=%s' % niri_quote(app), '    opacity %.2f' % (v / 100), '}']
+    rules = g('rules') if isinstance(g('rules'), dict) else {}
+    for app, r in rules.items():
+        if not isinstance(r, dict) or not r:
+            continue
+        body = ['    match app-id=%s' % niri_quote(app)]
+        if r.get('floating') in ('yes', 'no'):
+            body.append('    open-floating %s' % ('true' if r['floating'] == 'yes' else 'false'))
+        if r.get('maximized') is True:
+            body.append('    open-maximized true')
+        wval = r.get('width')
+        if isinstance(wval, str) and wval.isdigit() and 15 <= int(wval) <= 100:
+            body.append('    default-column-width { proportion %.5f; }' % (int(wval) / 100.0))
+        if r.get('blur') in ('on', 'off'):
+            body.append('    background-effect { blur %s; }' % ('true' if r['blur'] == 'on' else 'false'))
+        if isinstance(r.get('radius'), (int, float)) and r['radius'] >= 0:
+            body += ['    geometry-corner-radius %d' % int(r['radius']), '    clip-to-geometry true']
+        if isinstance(r.get('opacity'), (int, float)) and 30 <= r['opacity'] < 100:
+            body += ['    draw-border-with-background false', '    opacity %.2f' % (float(r['opacity']) / 100.0)]
+        ws = str(r.get('workspace') or '').strip().replace('"', '')
+        if ws:
+            body.append('    open-on-workspace "%s"' % ws)
+        if r.get('block_capture') is True:
+            body.append('    block-out-from "screen-capture"')
+        if len(body) > 1:
+            L += ['window-rule {', *body, '}']
+    binds = g('binds') if isinstance(g('binds'), dict) else {}
+    if binds:
+        blines = []
+        for combo, spec in binds.items():
+            if not isinstance(combo, str) or not combo.strip() or not isinstance(spec, dict):
+                continue
+            c_clean = combo.strip()
+            if not re.fullmatch(r'[A-Za-z0-9_+.-]+', c_clean):
+                continue
+            title = str(spec.get('title') or '').replace('"', '').strip()
+            tprop = (' hotkey-overlay-title="%s"' % title) if title else ''
+            act = str(spec.get('action') or '').strip()
+            cmd = str(spec.get('cmd') or '').strip()
+            if act and re.fullmatch(r'[a-z0-9-]+', act):
+                blines.append('    %s repeat=false%s { %s; }' % (c_clean, tprop, act))
+            elif cmd:
+                safe_cmd = cmd.replace('\\', '\\\\').replace('"', '\\"')
+                blines.append('    %s repeat=false%s { spawn-sh "%s"; }' % (c_clean, tprop, safe_cmd))
+        if blines:
+            L += ['binds {', *blines, '}']
     return '\n'.join(L) + '\n'
+
+
+def niri_rules():
+    r = niri_get('rules')
+    return dict(r) if isinstance(r, dict) else {}
+
+
+def niri_rule_set(app, key, value):
+    rules = niri_rules()
+    cur = dict(rules.get(app) or {})
+    if value in (None, '', 'keep', False):
+        cur.pop(key, None)
+    else:
+        cur[key] = value
+    if cur:
+        rules[app] = cur
+    else:
+        rules.pop(app, None)
+    return niri_set('rules', rules)
+
+
+def niri_rule_delete(app):
+    rules = niri_rules()
+    if app not in rules:
+        return True
+    rules.pop(app, None)
+    return niri_set('rules', rules)
+
+
+def niri_custom_binds():
+    b = niri_get('binds')
+    return dict(b) if isinstance(b, dict) else {}
+
+
+def niri_bind_set(combo, cmd='', action='', title=''):
+    combo = (combo or '').strip()
+    if not combo or not re.fullmatch(r'[A-Za-z0-9_+.-]+', combo):
+        return False
+    binds = niri_custom_binds()
+    binds[combo] = dict(cmd=cmd.strip(), action=action.strip(), title=title.strip())
+    return niri_set('binds', binds)
+
+
+def niri_bind_delete(combo):
+    binds = niri_custom_binds()
+    if combo not in binds:
+        return True
+    binds.pop(combo, None)
+    return niri_set('binds', binds)
+
+
+def niri_binds_all():
+    """Read all keybinds from niri config.kdl + includes (plus our custom overrides)."""
+    seen = {}
+    for name, _args, _props, inner in _kdl(NIRI_CFG, deep=True):
+        if name != 'binds':
+            continue
+        for bname, _ba, bprops, binner in inner:
+            act_parts = []
+            for cn, cargs, _cp, _ci in binner:
+                if cn in ('spawn', 'spawn-sh') and cargs:
+                    act_parts.append(' '.join(cargs))
+                else:
+                    act_parts.append(cn + (' ' + ' '.join(cargs) if cargs else ''))
+            seen[bname] = dict(
+                combo=bname,
+                title=str(bprops.get('hotkey-overlay-title') or ''),
+                action=' ; '.join(act_parts) if act_parts else '—',
+                custom=False,
+            )
+    for combo, spec in niri_custom_binds().items():
+        if isinstance(spec, dict):
+            seen[combo] = dict(
+                combo=combo,
+                title=str(spec.get('title') or ''),
+                action=spec.get('action') or spec.get('cmd') or '—',
+                custom=True,
+            )
+    return list(seen.values())
 
 
 def niri_app_set(app, value):
@@ -782,3 +918,187 @@ def restart_component(cid):
             except OSError:
                 pass
     return True                                  # the bar starts it again within a few seconds
+
+
+# ------------------------------------------------------------ profiles, export/import & backups
+PROFILES_DIR = HOUSE / 'profiles'
+STYLE_FILE = HOME / '.local/state/desk-style/style.json'
+PALETTE_FILE = HOUSE / 'palette.json'
+
+
+def _read_dict(path):
+    try:
+        v = json.loads(Path(path).read_text())
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_dict(path, data):
+    path = Path(path)
+    snapshot(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+    os.replace(tmp, path)
+
+
+def bundle_capture(name=''):
+    return dict(
+        version=1,
+        name=name,
+        saved_at=time.strftime('%Y-%m-%d %H:%M:%S'),
+        settings=_read_dict(STORE),
+        niri=_read_dict(NIRI_PREFS),
+        style=_read_dict(STYLE_FILE),
+        palette=_read_dict(PALETTE_FILE),
+    )
+
+
+def bundle_apply(bundle):
+    if not isinstance(bundle, dict) or not isinstance(bundle.get('settings'), dict):
+        return False
+    _write_dict(STORE, bundle['settings'])
+    if isinstance(bundle.get('style'), dict) and bundle['style']:
+        _write_dict(STYLE_FILE, bundle['style'])
+    if isinstance(bundle.get('palette'), dict) and bundle['palette']:
+        _write_dict(PALETTE_FILE, bundle['palette'])
+    if isinstance(bundle.get('niri'), dict):
+        # Replace niri appearance through niri validate so an invalid kdl never breaks niri
+        old = _read_dict(NIRI_PREFS)
+        diff = {k: None for k in old if k not in bundle['niri']}
+        diff.update(bundle['niri'])
+        niri_set_many(diff)
+    return True
+
+
+def _safe_profile_id(name):
+    slug = re.sub(r'[^\w\u4e00-\u9fff.-]+', '_', (name or '').strip()).strip('._')
+    return slug[:48] or ('方案_' + time.strftime('%H%M%S'))
+
+
+def profiles_list():
+    if not PROFILES_DIR.is_dir():
+        return []
+    out = []
+    for p in sorted(PROFILES_DIR.glob('*.json'), key=lambda f: f.stat().st_mtime, reverse=True):
+        d = _read_dict(p)
+        out.append(dict(
+            id=p.stem,
+            name=str(d.get('name') or p.stem),
+            saved_at=str(d.get('saved_at') or time.strftime('%Y-%m-%d %H:%M', time.localtime(p.stat().st_mtime))),
+            face=((d.get('settings') or {}).get('bar') or {}).get('default', {}).get('face', 'capsules'),
+            style=(d.get('style') or {}).get('style', 'black'),
+            path=str(p),
+        ))
+    return out
+
+
+def profile_save(name):
+    pid = _safe_profile_id(name)
+    PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+    p = PROFILES_DIR / (pid + '.json')
+    tmp = p.with_suffix('.tmp')
+    tmp.write_text(json.dumps(bundle_capture(name.strip() or pid), ensure_ascii=False, indent=2))
+    os.replace(tmp, p)
+    return pid
+
+
+def profile_apply(pid):
+    p = PROFILES_DIR / (pid + '.json')
+    if not p.is_file():
+        return False
+    return bundle_apply(_read_dict(p))
+
+
+def profile_delete(pid):
+    p = PROFILES_DIR / (pid + '.json')
+    try:
+        p.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def profile_export(path=None):
+    dst = Path(path).expanduser() if path else (HOME / ('Archipel-Config-%s.json' % time.strftime('%Y%m%d-%H%M%S')))
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(json.dumps(bundle_capture(dst.stem), ensure_ascii=False, indent=2))
+        return str(dst)
+    except OSError:
+        return ''
+
+
+def profile_import(path):
+    p = Path(path).expanduser()
+    if not p.is_file():
+        return False
+    return bundle_apply(_read_dict(p))
+
+
+def backups_list():
+    if not BACKUPS.is_dir():
+        return []
+    out = []
+    for d in sorted((x for x in BACKUPS.iterdir() if x.is_dir()), reverse=True)[:15]:
+        files = sorted(f.name for f in d.iterdir() if f.is_file())
+        if files:
+            out.append(dict(id=d.name, files=files, path=str(d)))
+    return out
+
+
+def backup_restore(stamp_id):
+    d = BACKUPS / stamp_id
+    if not d.is_dir():
+        return False
+    targets = {
+        'settings.json': STORE,
+        'niri-appearance.json': NIRI_PREFS,
+        'palette.json': PALETTE_FILE,
+        'style.json': STYLE_FILE,
+        'we.json': WE_PREFS,
+    }
+    restored = 0
+    for name, dst in targets.items():
+        src = d / name
+        if src.is_file():
+            try:
+                if name == 'niri-appearance.json':
+                    data = _read_dict(src)
+                    old = _read_dict(NIRI_PREFS)
+                    diff = {k: None for k in old if k not in data}
+                    diff.update(data)
+                    if niri_set_many(diff):
+                        restored += 1
+                else:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+                    restored += 1
+            except OSError:
+                pass
+    return restored > 0
+
+
+def reset_section(kind):
+    """Reset one logical settings group cleanly to Archipel defaults."""
+    if kind == 'theme':
+        ncfg_set('colors', {})
+        ncfg_set('theme', {'shell_mode': 'dark', 'pure_black_dark': True, 'palette': 'default'})
+        json_set(STYLE_FILE, 'accent', 'auto')
+        return True
+    if kind == 'bar':
+        ncfg_set('bar.default', {'face': 'fused', 'tone': 'dark', 'size': 90, 'middle': 'deck', 'opens': 'touch'})
+        ncfg_set('output', {})
+        return True
+    if kind in ('notifications', 'dock', 'launcher', 'lockscreen', 'osd', 'services', 'weather'):
+        return ncfg_set(kind, {})
+    return False
+
+
+def open_path(path):
+    try:
+        subprocess.Popen(['xdg-open', str(Path(path).expanduser())], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except OSError:
+        return False

@@ -13,6 +13,7 @@ from gi.repository import Gtk4LayerShell as LS  # noqa: E402
 
 import gfx  # noqa: E402
 from gfx import THEME, Spring, clamp, lerp, mix, rrect  # noqa: E402
+import model  # noqa: E402
 from model import CRITICAL, LOW  # noqa: E402
 
 CARD_W = 360
@@ -24,14 +25,32 @@ MAX_VISIBLE = 5
 RADIUS = 22
 
 
+def _card_w():
+    w = model.notif_prefs().get('width', CARD_W)
+    return max(260, min(480, int(w))) if isinstance(w, (int, float)) else CARD_W
+
+
+def _max_vis():
+    m = model.notif_prefs().get('max_visible', MAX_VISIBLE)
+    return max(1, min(10, int(m))) if isinstance(m, (int, float)) else MAX_VISIBLE
+
+
+def _pos():
+    p = model.notif_prefs().get('position', 'top-right')
+    return p if p in ('top-right', 'top-left', 'top-center', 'bottom-right', 'bottom-left') else 'top-right'
+
+
 class Toast:
     W = CARD_W
 
     def __init__(self, n):
+        self.W = _card_w()
         self.n = n
         self.born = time.monotonic()
         self.build()
-        self.x = Spring(self.W + 90, omega=23, zeta=.5)       # slides in from the right with a bounce
+        pos = _pos()
+        start_x = -(self.W + 90) if 'left' in pos else (self.W + 90)
+        self.x = Spring(start_x, omega=23, zeta=.5)
         self.x.t = 0
         self.y = Spring(0, omega=26, zeta=.8)
         self.alpha = Spring(0, omega=22, zeta=1.0)
@@ -423,6 +442,30 @@ class ToastLayer:
         da.add_controller(click)
         win.set_child(da)
         self.win, self.da = win, da
+        self._placed_key = None
+        self._apply_placement()
+
+    def _apply_placement(self):
+        if self.win is None:
+            return
+        pos, cw = _pos(), _card_w()
+        win_w = cw + 2 * PADX + 16
+        if (pos, cw) == self._placed_key:
+            return
+        self._placed_key = (pos, cw)
+        top = pos.startswith('top')
+        left = pos.endswith('left')
+        right = pos.endswith('right')
+        LS.set_anchor(self.win, LS.Edge.TOP, top)
+        LS.set_anchor(self.win, LS.Edge.BOTTOM, not top)
+        LS.set_anchor(self.win, LS.Edge.LEFT, left)
+        LS.set_anchor(self.win, LS.Edge.RIGHT, right)
+        LS.set_margin(self.win, LS.Edge.TOP, TOP_MARGIN if top else 0)
+        LS.set_margin(self.win, LS.Edge.BOTTOM, 18 if not top else 0)
+        LS.set_margin(self.win, LS.Edge.RIGHT, 4 if right else 0)
+        LS.set_margin(self.win, LS.Edge.LEFT, 4 if left else 0)
+        self.win.set_default_size(win_w, getattr(self, 'win_h', 120))
+        self.da.set_content_width(win_w)
 
     # ------------------------------------------------------------- presenter API
     def ids(self):
@@ -446,9 +489,11 @@ class ToastLayer:
     # ------------------------------------------------------------- lifecycle
     def show(self, n):
         self._ensure_window()
+        self._apply_placement()
         for t in self.toasts:
             if t.n.id == n.id and t.state == 'in':
                 t.n = n
+                t.W = _card_w()
                 t.build()
                 t.total = n.seconds()
                 t.remaining = t.total
@@ -459,7 +504,7 @@ class ToastLayer:
         t = (FrostToast if self.style == 'frost' else Toast)(n)
         self.toasts.insert(0, t)
         live = [x for x in self.toasts if x.state == 'in']
-        while len(live) > MAX_VISIBLE:
+        while len(live) > _max_vis():
             self.dismiss(live.pop(), 1)
         self._layout(initial=t)
         self.win.present()
@@ -476,7 +521,7 @@ class ToastLayer:
         t.state = 'out'
         t.closed_reason = reason
         t.x.omega, t.x.zeta = (16, 1.0)
-        t.x.t = t.W + 120
+        t.x.t = -(t.W + 120) if 'left' in _pos() else (t.W + 120)
         t.alpha.omega = 14
         t.alpha.t = 0
         self.on_closed(t.n.id, reason)

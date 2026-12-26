@@ -782,6 +782,7 @@ class NotionIsland:
             gfx.back()
         ph = (self.sh.x - self.cap_h) / max(1.0, fh - self.cap_h)
         self.ca.t = 1.0 if (self.is_open and min(pw, ph) > .8) else 0.0
+        self.ca.o = 18.0 if self.is_open else 34.0
         busy = False
         self.page_a.t = 1.0 if self.page == 'settings' else 0.0
         self.sheet_a.t = 1.0 if self.sheet else 0.0
@@ -803,7 +804,8 @@ class NotionIsland:
         self.load_events()
         self.da.queue_draw()
         self._update_region()
-        if closing and not busy:
+        if closing and (not busy or (abs(self.sw.x - self.cap_w) < .5 and abs(self.sh.x - self.cap_h) < .5
+                                     and abs(self.sx.x - self.sx.t) < .5 and self.ca.x < .02)):
             self.win.set_visible(False)
             gfx.glass_gone()
             self.catcher.set_visible(False)

@@ -495,6 +495,7 @@ class Island:
             sp.t = o
             sp.z, sp.o = (z_open, w_open) if self.is_open else (.9, w_open * 1.7)
         self.ca.t = 1.0 if (self.is_open and self.ph.x > .55) else 0.0
+        self.ca.o = 18.0 if self.is_open else 34.0
         if not self.is_open and self.pw.x < .12:
             gfx.back()
         busy = False
@@ -506,7 +507,9 @@ class Island:
         self._busy = busy
         self.da.queue_draw()
         self._update_region()
-        if not self.is_open and not busy:
+        x, _y, w, h = self._rect()
+        if not self.is_open and (not busy or (abs(w - self.cap_w) < .5 and abs(h - self.cap_h) < .5
+                                              and abs(x - self.cap_x) < .5 and self.ca.x < .02)):
             self.win.set_visible(False)
             gfx.glass_gone()
             self.catcher.set_visible(False)

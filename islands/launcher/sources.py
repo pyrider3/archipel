@@ -49,8 +49,12 @@ ACTIONS = [
 
 # what else the pages of the settings app are looked for by
 ABOUT = dict(wifi='网络 无线 热点 VPN 代理', bt='耳机 蓝牙设备', sound='音量 扬声器 麦克风 提示音 静音', display='亮度 缩放 分辨率 刷新率 护眼 夜间 色温 屏幕 旋转',
-             style='主题 强调色 液态玻璃 颜色', wallpaper='背景 桌面背景', we='动态壁纸 wallpaper', niri='窗口 圆角 阴影 间距 描边 边框 标题栏', bar='顶栏 胶囊 字体 大小', parts='顶栏 组件 排列', glass='窗口 透明度 不透明 模糊 磨砂', columns='窗口 列宽 居中 焦点', motion='动画 物理 果冻 速度', dock='程序坞 弹窗 音量条', shot='截图 录屏 翻译', ai='密钥 Claude 翻译 一句话',
-             custom='组件 自定义', launcher='搜索 启动器', tray='托盘图标', noti='勿扰 消息', clock='时间 番茄钟 天气 秒', media='音乐 播放器 频谱',
+             style='主题 强调色 液态玻璃 颜色', theme='色盘 配色 深色 浅色 壁纸取色 HEX 吸管 Catppuccin Tokyo Gruvbox Nord', wallpaper='背景 桌面背景 幻灯片 轮播 多屏', we='动态壁纸 wallpaper',
+             niri='窗口 圆角 阴影 间距 描边 边框 标题栏', rules='窗口规则 浮动 平铺 列宽 隐私 录屏隐藏 app-id', bar='顶栏 胶囊 字体 大小 层级 厚度 留白', parts='顶栏 组件 排列',
+             monitors='多屏 显示器 后台服务 天气 经纬度', glass='窗口 透明度 不透明 模糊 磨砂', columns='窗口 列宽 居中 焦点', motion='动画 物理 果冻 速度',
+             dock='程序坞 弹窗 音量条 OSD 固定应用', lock='锁屏 hyprlock 模糊 欢迎语 密码', shortcuts='快捷键 键位 绑定 keybinds 热键',
+             presets='配置方案 预设 备份 导入 导出 回滚 重置 profile', shot='截图 录屏 翻译', ai='密钥 Claude 翻译 一句话',
+             custom='组件 自定义', launcher='搜索 启动器 搜索引擎', tray='托盘图标', noti='勿扰 消息 通知 位置 静音', clock='时间 番茄钟 天气 秒 格式', media='音乐 播放器 频谱',
              notion='规划 日历 待办', hub='工作区', input='触控板 鼠标 键盘 输入法 滚动', power='电池 省电 空闲 合盖 休眠 性能', defaults='浏览器 打开方式', startup='自启动 开机启动 自启',
              datetime='时区 语言 日期', diag='重启组件 诊断', more='关于 系统信息')
 
@@ -353,8 +357,14 @@ class Sources:
     @staticmethod
     def web(text):
         name = kit.option('launcher.web', 'google')
-        url = ENGINES.get(name, ENGINES['google'])
-        return Hit('web', 'web', text, '用 %s 搜索' % ENGINE_NAMES.get(name, 'Google'), 'web-browser-symbolic', lambda: start(['xdg-open', url + quote(text)]), '搜索')
+        if name == 'custom':
+            url = str(kit.option('launcher.custom_web_url', '') or '').strip() or ENGINES['google']
+            label = '自定义搜索'
+        else:
+            url = ENGINES.get(name, ENGINES['google'])
+            label = ENGINE_NAMES.get(name, 'Google')
+        full = url.replace('%s', quote(text)) if '%s' in url else (url + quote(text))
+        return Hit('web', 'web', text, '用 %s 搜索' % label, 'web-browser-symbolic', lambda: start(['xdg-open', full]), '搜索')
 
     @staticmethod
     def command(text):
@@ -393,10 +403,12 @@ class Sources:
             value = calc(text)
             return ([self.sum(text, value)] if value else []), [('sum', text, 0)] if text and not value else None
         text, out = raw.strip(), []
-        value = calc(text) if looks_like_sum(text) else None
+        show_calc = kit.option('launcher.show_calc', True)
+        value = calc(text) if (show_calc and looks_like_sum(text)) else None
         if value:
             out.append(self.sum(text, value))
-        apps = self.find_apps(text, 7)
+        max_apps = max(3, min(15, int(kit.option('launcher.max_apps', 7) or 7)))
+        apps = self.find_apps(text, max_apps)
         rows = [(s, self.app(a, text)) for s, a in apps]
         good = 3.4 if len(text) > 1 else 6
         rows += [(s * .9, h) for s, h in self.actions(text)[:3] if s > good] + [(s * .82, h) for s, h in self.settings(text)[:3] if s > good]
@@ -406,14 +418,16 @@ class Sources:
         first = out[-1] if rows else None
         rest = [h for _s, h in rows if h is not first]
         out += [h for h in rest if h.kind == 'app'] + self.app_actions(apps, text) + [h for h in rest if h.kind != 'app']
-        if len(text) > 1:
+        if kit.option('launcher.show_windows', True) and len(text) > 1:
             out += self.windows(text)[:3]
         ask = []
-        if not value and re.search(r'\d.*(\s(to|in)\s+\w|换|转|到|等于|是多少)', text):
+        if show_calc and not value and re.search(r'\d.*(\s(to|in)\s+\w|换|转|到|等于|是多少)', text):
             ask.append(('sum', text, 0))
         if kit.option('launcher.files', True) and len(text) > 1:
-            ask.append(('files', text, 4))
-        return out + [self.web(text)], ask
+            max_files = max(1, min(12, int(kit.option('launcher.max_files', 4) or 4)))
+            ask.append(('files', text, max_files))
+        tail = [self.web(text)] if kit.option('launcher.show_web', True) else []
+        return out + tail, ask
 
     def later(self, ask):
         """The slow part, in a thread."""

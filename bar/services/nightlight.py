@@ -30,6 +30,44 @@ def is_night(now, snap):
 class Service:
     def __init__(self, host):
         self.host, self.proc, self.sent, self.next = host, None, None, 0.0
+        self._theme_next, self._theme_last = 0.0, None
+
+    def _wanted_theme(self):
+        th = table(self.host.settings.store.get('theme'))
+        sched = th.get('schedule')
+        if sched not in ('sun', 'custom'):
+            return None
+        now = dt.datetime.now().astimezone()
+        if sched == 'sun':
+            dark = is_night(now, table(read_json(STATE / 'archipel/weather.json').get('snapshot')))
+            return 'dark' if dark else 'light'
+        try:
+            lh, lm = (int(x) for x in str(th.get('light_at') or '07:00').split(':'))
+            dh, dm = (int(x) for x in str(th.get('dark_at') or '19:00').split(':'))
+            cur, lo, hi = now.hour * 60 + now.minute, lh * 60 + lm, dh * 60 + dm
+            dark = (cur >= hi or cur < lo) if lo < hi else (hi <= cur < lo)
+            return 'dark' if dark else 'light'
+        except (ValueError, TypeError):
+            return None
+
+    def _tick_theme(self, now):
+        if now < self._theme_next:
+            return
+        self._theme_next = now + 30
+        want = self._wanted_theme()
+        if want is None or want == self._theme_last:
+            return
+        self._theme_last = want
+        try:
+            import sys as _sys
+            sp = str(HERE.parent / 'settings-app')
+            if sp not in _sys.path:
+                _sys.path.insert(0, sp)
+            import theme_engine
+            if theme_engine.system_scheme_get() != want:
+                theme_engine.system_scheme_set(want)
+        except Exception:
+            pass
 
     def wanted(self):
         o = table(self.host.settings.store.get('nightlight'))
@@ -42,6 +80,8 @@ class Service:
         return 6500
 
     def tick(self, now, alone):
+        if alone:
+            self._tick_theme(now)
         kelvin = self.wanted() if alone else 6500
         if self.proc is not None and self.proc.poll() is not None:
             self.proc = self.sent = None

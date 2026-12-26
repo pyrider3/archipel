@@ -1222,3 +1222,194 @@ class Links(Row):
 
     def click(self, ui, kind, lx, ly):
         self.go(self.items[int(kind.split(':')[1])][0])
+
+
+class ColorPick(Row):
+    """A HEX color editor with live preview dot, inline text entry, screen eyedropper, and optional reset."""
+
+    def __init__(self, title, sub, get, set_, preview=None, reset=None, pick=None):
+        super().__init__()
+        self.title, self.sub, self.get, self.set_ = title, sub, get, set_
+        self.preview, self.reset, self.pick = preview, reset, pick
+        self.ph = '#3584e4'
+        self.secret = False
+        self.is_hex = True
+        self.value = str(get() or '')
+        self.h = 64.0 if sub else 54.0
+
+    def _rgb(self, hx):
+        try:
+            if isinstance(hx, str) and hx.startswith('#') and len(hx) == 7:
+                return tuple(int(hx[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+        except ValueError:
+            pass
+        return None
+
+    def draw(self, ui, cr, x, y, w):
+        cy = y + self.h / 2
+        shown_hex = self.value or (self.preview() if callable(self.preview) else '') or '#3584e4'
+        self.ph = shown_hex.upper()
+        has_custom = bool(self.value) and self.reset is not None
+        # layout right-to-left: [默认?] [吸管?] [● #RRGGBB]
+        rx = x + w - PAD
+        rst_w = 52.0 if has_custom else 0.0
+        pick_w = 54.0 if self.pick is not None else 0.0
+        hex_w = 122.0
+        total_r = hex_w + (pick_w + 8 if pick_w else 0) + (rst_w + 8 if rst_w else 0)
+        self.title_block(ui, cr, x + PAD, y, self.title, self.sub, w - total_r - 48)
+        if has_custom:
+            rx -= rst_w
+            rhot = ui.zone(self, 'reset', rx, cy - 15, rst_w, 30)
+            rrect(cr, rx, cy - 15, rst_w, 30, 15)
+            cr.set_source_rgba(*ui.txt, .16 if rhot else .08)
+            cr.fill()
+            lay = gfx.text_layout('默认', 12.5, True)
+            lw, lh = gfx.text_size(lay)
+            dl(cr, lay, rx + (rst_w - lw) / 2, cy - lh / 2, (*ui.txt, .85))
+            rx -= 8
+        if self.pick is not None:
+            rx -= pick_w
+            phot = ui.zone(self, 'pick', rx, cy - 15, pick_w, 30)
+            rrect(cr, rx, cy - 15, pick_w, 30, 15)
+            cr.set_source_rgba(*ui.txt, .16 if phot else .08)
+            cr.fill()
+            lay = gfx.text_layout('吸管', 12.5, True)
+            lw, lh = gfx.text_size(lay)
+            dl(cr, lay, rx + (pick_w - lw) / 2, cy - lh / 2, (*ui.txt, .9))
+            rx -= 8
+        rx -= hex_w
+        hhot = ui.zone(self, 'edit', rx, cy - 16, hex_w, 32)
+        rrect(cr, rx, cy - 16, hex_w, 32, 16)
+        cr.set_source_rgba(*ui.txt, .15 if hhot else .08)
+        cr.fill()
+        rgb = self._rgb(shown_hex)
+        cr.arc(rx + 17, cy, 9, 0, math.tau)
+        if rgb is not None:
+            cr.set_source_rgb(*rgb)
+            cr.fill_preserve()
+            cr.set_source_rgba(*ui.txt, .3)
+            cr.set_line_width(1)
+            cr.stroke()
+        else:
+            cr.set_source_rgba(*ui.txt, .25)
+            cr.fill()
+        lay = gfx.make_layout(shown_hex.upper(), 12.5, bool(self.value), width=hex_w - 36, lines=1)
+        lw, lh = gfx.text_size(lay)
+        dl(cr, lay, rx + 32, cy - lh / 2, (*ui.txt, .95 if self.value else .55))
+
+    def click(self, ui, kind, lx, ly):
+        if kind == 'edit' and ui.edit_cb and ui.last_zone:
+            ui.edit_cb(self, ui.last_zone)
+        elif kind == 'reset' and self.reset is not None:
+            old = self.value
+            self.value = ''
+            ui.apply(self.title, lambda _v: self.reset(), '', lambda: old, self.set_back)
+        elif kind == 'pick' and self.pick is not None:
+            import threading
+            from gi.repository import GLib
+
+            def work():
+                hx = self.pick()
+                if not hx:
+                    return
+                old = self.value
+
+                def done():
+                    self.value = hx
+                    ui.apply(self.title, self.set_, hx, lambda: old, self.set_back)
+                    return False
+                GLib.idle_add(done)
+            threading.Thread(target=work, daemon=True).start()
+
+    def set_back(self, v):
+        self.value = str(v or '')
+
+
+class PaletteCards(Row):
+    """2-column visual palette cards showing bg/surface/accent/text preview swatches."""
+    kind = 'cards'
+    COLS, CH, GAP = 2, 76.0, 12.0
+
+    def __init__(self, palettes, get, set_, on_pick=None):
+        super().__init__()
+        self.palettes, self.get, self.set_, self.on_pick = palettes, get, set_, on_pick
+        self.value = get()
+        self.h = math.ceil(len(palettes) / self.COLS) * (self.CH + self.GAP)
+
+    @staticmethod
+    def _rgb(hx):
+        try:
+            return tuple(int(hx[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+        except (TypeError, ValueError, IndexError):
+            return (.2, .2, .24)
+
+    def draw(self, ui, cr, x, y, w):
+        cw = (w - self.GAP * (self.COLS - 1)) / self.COLS
+        for i, p in enumerate(self.palettes):
+            r_, c_ = divmod(i, self.COLS)
+            cx, cy = x + c_ * (cw + self.GAP), y + r_ * (self.CH + self.GAP)
+            sel = p['id'] == self.value
+            hot = ui.zone(self, 'pal:%d' % i, cx, cy, cw, self.CH)
+            s = ui.press_scale(self, 'pal:%d' % i)
+            cr.save()
+            cr.translate(cx + cw / 2, cy + self.CH / 2)
+            cr.scale(s, s)
+            cr.translate(-cw / 2, -self.CH / 2)
+            rrect(cr, 0, 0, cw, self.CH, 16)
+            cr.set_source_rgba(*ui.txt, .11 if hot else .06)
+            cr.fill_preserve()
+            if sel:
+                cr.set_source_rgba(*ui.accent, .95)
+                cr.set_line_width(2)
+                cr.stroke()
+            else:
+                cr.set_source_rgba(*ui.txt, .09)
+                cr.set_line_width(1)
+                cr.stroke()
+            # Mini preview block on the left: dark half + accent pill + text line
+            dk, lt = p['dark'], p['light']
+            px, py, pw, ph = 12.0, 14.0, 56.0, self.CH - 28.0
+            rrect(cr, px, py, pw, ph, 10)
+            cr.set_source_rgb(*self._rgb(dk['surface']))
+            cr.fill_preserve()
+            cr.set_source_rgba(*ui.txt, .18)
+            cr.set_line_width(1)
+            cr.stroke()
+            # mini bar strip + accent chip inside preview
+            rrect(cr, px + 5, py + 6, pw - 10, 9, 4.5)
+            cr.set_source_rgb(*self._rgb(dk['surface_container']))
+            cr.fill()
+            rrect(cr, px + 7, py + 8, 16, 5, 2.5)
+            cr.set_source_rgb(*self._rgb(dk['primary']))
+            cr.fill()
+            # mini light preview strip at bottom-right of preview
+            rrect(cr, px + 5, py + 21, pw - 10, ph - 26, 5)
+            cr.set_source_rgb(*self._rgb(lt['surface']))
+            cr.fill()
+            rrect(cr, px + 8, py + 26, 18, 5, 2.5)
+            cr.set_source_rgb(*self._rgb(lt['primary']))
+            cr.fill()
+            # Title & subtitle
+            tx = px + pw + 14
+            dl(cr, gfx.make_layout(p['name'], 14.5, True, width=cw - tx - 72, lines=1), tx, 14, (*ui.txt, 1))
+            dl(cr, gfx.make_layout(p['sub'], 11.5, False, width=cw - tx - 72, lines=1), tx, 36, (*ui.txt, .5))
+            # 3 live swatch dots on the right
+            for j, col_hex in enumerate((dk['primary'], dk['secondary'], dk['error'])):
+                dx = cw - 16 - (2 - j) * 18
+                cr.arc(dx, self.CH / 2, 6, 0, math.tau)
+                cr.set_source_rgb(*self._rgb(col_hex))
+                cr.fill()
+            cr.restore()
+
+    def click(self, ui, kind, lx, ly):
+        i = int(kind.split(':')[1])
+        pid = self.palettes[i]['id']
+        ui.press(self, kind)
+        old = self.value
+        self.value = pid
+        if self.on_pick:
+            self.on_pick(pid)
+        ui.apply('配色方案', self.set_, pid, lambda: old, self.set_back)
+
+    def set_back(self, v):
+        self.value = v

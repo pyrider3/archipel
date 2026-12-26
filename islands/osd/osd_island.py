@@ -42,8 +42,9 @@ class Osd:
     def __init__(self, app):
         self.app = app
         self.win = kit.layer(app, 'osd-island', 'tl')
+        self.w = W
         self.da = Gtk.DrawingArea()
-        self.da.set_content_width(int(W + 2 * PAD))
+        self.da.set_content_width(int(self.w + 2 * PAD))
         self.da.set_content_height(int(H + 2 * PAD + 20))
         self.da.set_draw_func(self.draw)
         self.win.set_child(self.da)
@@ -139,8 +140,10 @@ class Osd:
     def place(self):
         name, sw, _ = barpos.screen_info()
         sh = next((m.get_geometry().height for m in self.win.get_display().get_monitors() if m.get_connector() == name), 1000)
+        self.w = float(max(180, min(380, kit.option('osd.width', W) or W)))
+        self.da.set_content_width(int(self.w + 2 * PAD))
         self.top = kit.option('osd.position', 'bottom') == 'top'
-        self.left = int(sw / 2 - W / 2 - PAD)
+        self.left = int(sw / 2 - self.w / 2 - PAD)
         self.y = int(52 - PAD if self.top else sh - 92 - H - PAD)
         LS.set_margin(self.win, LS.Edge.LEFT, self.left)
         LS.set_margin(self.win, LS.Edge.TOP, self.y)
@@ -170,17 +173,18 @@ class Osd:
             kit.report('osd')
 
     def paint(self, cr):
+        pw = self.w
         k = max(0.0, self.here.x)
         a = clamp(k * 1.6 - .2)
         slide = (1 - k) * (-26 if self.top else 26) + (0 if self.top else 10)
         size = lerp(.78, 1, k)
         gfx.glass_origin(self.left, self.y)
         gfx.fade_begin(cr, a)
-        cr.translate(PAD + W / 2 + self.bump.x, PAD + H / 2 + slide)
+        cr.translate(PAD + pw / 2 + self.bump.x, PAD + H / 2 + slide)
         cr.scale(size, size)
-        cr.translate(-W / 2, -H / 2)
-        gfx.shadow(cr, 0, 0, W, H, H / 2, 1.3, 8, 1)
-        rrect(cr, 0, 0, W, H, H / 2)
+        cr.translate(-pw / 2, -H / 2)
+        gfx.shadow(cr, 0, 0, pw, H, H / 2, 1.3, 8, 1)
+        rrect(cr, 0, 0, pw, H, H / 2)
         gfx.panel_fill(cr)
         shade = gfx.shade()
         ink = mix((1, 1, 1), INK, shade)
@@ -192,7 +196,7 @@ class Osd:
                 cr.scale(lerp(.6, 1, alpha), lerp(.6, 1, alpha))
                 part(cr, ink, alpha)
                 cr.restore()
-        x0, x1, y = 50.0, W - 58, H / 2
+        x0, x1, y = 50.0, pw - 58, H / 2
         quiet = clamp(self.muted.x)
         if gfx.paper():
             loud = self.value.x > 1.001
@@ -210,7 +214,7 @@ class Osd:
             cairo.Context.stroke(cr)
         lay = gfx.text_layout('%d' % round(self.value.x * 100), 15, True)
         tw, th = gfx.text_size(lay)
-        gfx.draw_layout_raw(cr, lay, W - 20 - tw, H / 2 - th / 2, (*ink, lerp(1, .45, quiet)))
+        gfx.draw_layout_raw(cr, lay, pw - 20 - tw, H / 2 - th / 2, (*ink, lerp(1, .45, quiet)))
         gfx.fade_end(cr, a)
 
     def speaker(self, cr, ink, alpha):

@@ -502,6 +502,7 @@ class MediaIsland:
             gfx.back()
         ph = (self.sh.x - self.cap_h) / max(1.0, EH - self.cap_h)
         self.ca.t = 1.0 if (self.is_open and min(pw, ph) > .8) else 0.0
+        self.ca.o = 18.0 if self.is_open else 34.0
         playing = bool(self.data.get('playing'))
         self.playing_a.t = 1.0 if playing else 0.0
         self.pp_morph.t = 1.0 if playing else 0.0

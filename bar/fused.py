@@ -58,7 +58,8 @@ def dress(settings):
     k = settings.number('room', 100, 40, 200) / 100
     INSET = {s: v * k for s, v in dict(start=15.0, center=11.0, end=13.0).items()}
     own = settings.bar['font'] if isinstance(settings.bar['font'], str) else ''
-    want = dict(font=(own.replace(',', ' ').strip() + ', ' if own.strip() else '') + FONT, heavy=settings.bar['heavy'] is not False)
+    want = dict(font=(own.replace(',', ' ').strip() + ', ' if own.strip() else '') + FONT, heavy=settings.bar['heavy'] is not False,
+                ink=(settings.colors.get('text'), settings.colors.get('accent'), settings.colors.get('soft')))
     if want == LOOK:
         return False
     LOOK.update(want)
@@ -212,6 +213,24 @@ def dot(w, h, color):
         cr.set_source_rgb(*rgb(color))
         cr.fill()
     return pic(('fused dot', w, h, color), w, h, paint, 0)
+
+
+def ring(frac, color, track, spin=False, size=15.0):
+    """A small progress ring for a running timer, pomodoro or stopwatch."""
+    step = 0 if spin else max(1, round(clamp(frac) * 60))
+
+    def paint(cr):
+        r = size / 2 - 1.5
+        cr.set_line_width(2.2)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.arc(0, 0, r, 0, math.tau)
+        cr.set_source_rgba(*rgb(track), .24)
+        cr.stroke()
+        a0 = -math.pi / 2
+        cr.arc(0, 0, r, a0, a0 + (1.7 if spin else math.tau * step / 60))
+        cr.set_source_rgb(*rgb(color))
+        cr.stroke()
+    return pic(('fused ring', step, color, track, spin, size), size + 2, size + 2, paint, 0)
 
 
 # ------------------------------------------------------------------ the blue drop

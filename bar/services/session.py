@@ -100,17 +100,20 @@ class Service:
     def picture(self):
         wallpaper = self.host.services.get('wallpaper')
         path = wallpaper.path(next(iter(self.host.bars), '')) if wallpaper else None
+        ls = table(self.host.settings.store.get('lockscreen'))
+        blur = max(0, min(36, int(ls.get('blur', 14)))) if isinstance(ls.get('blur', 14), (int, float)) else 14
+        bright = max(15, min(100, int(ls.get('brightness', 72)))) if isinstance(ls.get('brightness', 72), (int, float)) else 72
         try:
-            key = (path, os.stat(path).st_mtime_ns) if path else None
+            key = (path, os.stat(path).st_mtime_ns, blur, bright) if path else (None, 0, blur, bright)
         except OSError:
             return
         accent = self.host.settings.colors['accent'].lstrip('#')
         if self.making or (key, accent) == self.made:
             return
         self.made, self.making = (key, accent), True
-        threading.Thread(target=self.make, args=(path, accent), daemon=True).start()
+        threading.Thread(target=self.make, args=(path, accent, blur, bright / 100.0), daemon=True).start()
 
-    def make(self, path, accent):
+    def make(self, path, accent, blur=14, bright=.72):
         try:
             PICTURE.parent.mkdir(parents=True, exist_ok=True)
             (PICTURE.parent / 'accent').write_text(accent)
@@ -118,7 +121,9 @@ class Service:
                 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
                 with Image.open(path) as im:
                     im = ImageOps.fit(im.convert('RGB'), (960, 600), Image.Resampling.LANCZOS)
-                im = ImageEnhance.Brightness(im.filter(ImageFilter.GaussianBlur(14))).enhance(.72)
+                if blur > 0:
+                    im = im.filter(ImageFilter.GaussianBlur(blur))
+                im = ImageEnhance.Brightness(im).enhance(bright)
                 tmp = PICTURE.with_name('lock.tmp.png')
                 im.resize((1920, 1200), Image.Resampling.BICUBIC).save(tmp)
                 os.replace(tmp, PICTURE)
