@@ -540,6 +540,13 @@ def part_items(app, name, page):
         show = [Switch('写出百分比', None, *o('number', True), True)]
         isle = [Group(Switch('插着电时收起来', None, *C(w + 'hide_when_plugged', True), True))]
     elif name == 'grok':
+        moving = lambda: B.plugin_get('local/grok-bot', 'animate', True) is not False
+        show = [Step('头像大小', None, 60, 150, *o('size', 100), 100, step=5, suffix='%'),
+                Step('头像间距', '小了就互相遮住一点', 10, 40, *o('gap', 20), 20, suffix=' px'),
+                Step('旁边最多站几个', '多出来的写成 +几', 0, 10, *o('most', 6), 6, suffix=' 个'),
+                Step('动作幅度', '摇摆、起伏和眼神；0% 只眨眼', 0, 250, *o('reach', 100), 100, step=10, suffix='%').when(moving),
+                Step('动作快慢', None, 20, 300, *o('speed', 100), 100, step=10, suffix='%').when(moving),
+                Switch('眼睛跟着鼠标', '鼠标移到旁边的图标上时，看向鼠标', *o('follow', False), False)]
         isle = page_grok(app)
     elif own:
         isle = [Section('内容'), Group(*custom_rows(app, name, page))]

@@ -3,6 +3,8 @@
 Each class stands in for the component of the same place in the layout and keeps what that does on a click, on the wheel and
 as a tooltip; most of that comes from stickers.py. The glass and the blue drop are in ../fused.py.
 """
+import math
+import re
 import time
 
 import fused as F
@@ -10,15 +12,17 @@ import grok_faces as G
 import spectrum
 import stickers as K
 from components.agenda import Agenda
+from components.base import Component, spawn_once
 from components.battery import Battery
 from components.bell import Bell
 from components.clock import Clock
+from components.grok import tell
 from components.media import Media
 from components.record import Record
 from components.stickers import APPS, Friends, Letters, Plain, Programs, Signs, Song, Sticky
 from components.words import Wordy
 from draw import point, rect, rgba, rounded
-from settings import read_json
+from settings import HERE, read_json
 from stickers import MID, Body, Sp, clamp
 
 ON = '#ffffff'                                             # words and signs on blue
@@ -849,35 +853,228 @@ class Tape(Plain, Solid, Record):
         Solid.stop(self)
 
 
-class Squad(Solid, Friends):
-    """Grok Bot's faces, as they are on their island."""
-    EACH = 25.0
+class Squad(Solid, Plain, Component):
+    """Grok Bot's faces with the motion they have always had (grok_faces.Faces.svg): they sway and bob, their eyes wander and
+    blink, and the others come out from behind the first one. Drawn from few pictures, so that size, reach and speed are free."""
+    plugin, plugin_id, widget = '../bar/grok', 'local/grok-bot', 'grok-bot'
+    pace = 30
+    BOX = 26.0                                             # how large a face is at 100 %
 
     def prepare(self):
-        Friends.prepare(self)
+        self.rows, self.time, self.known, self.snap = [], time.time() % 36000, None, None
+        self.next_look = self.next_check = 0.0
+        self.gaze, self.look_x = Sp(0, 120, 20), None      # where the pointer draws the eyes
         self.more, self.label = F.word(self, 12, 700, self.soft), F.word(self, 13, 700, self.colors['error'])
 
-    def heard(self, what):
-        pass
+    # --- settings
+    def percent(self, key, lo, hi):
+        return self.num(key, 100, lo, hi) / 100
+
+    @property
+    def big(self):
+        return self.percent('size', 60, 150)
+
+    @property
+    def gap(self):
+        return self.num('gap', 20, 10, 40) * self.big
+
+    def changed(self):
+        super().changed()
+        self.known, self.next_look = None, 0.0
+
+    # --- who is there
+    def tick(self, now):
+        if now >= self.next_check:
+            self.next_check = now + 1
+            try:
+                alive = float((G.RUN / 'island-alive').read_text())
+            except (OSError, ValueError):
+                alive = 0
+            if time.time() - alive > 5:
+                spawn_once(['python3', HERE / 'grok/grok_island.py'], 8)
+        if now >= self.next_look:
+            self.next_look = now + .5
+            self.look(G.snapshot())
+
+    def look(self, snap):
+        self.snap = snap
+        if snap is None or (snap.get('installed') is False and self.opts.get('hide_missing') is not False):
+            rows, over, label, lead = [], 0, '', {}
+        else:
+            others, over = G.members(snap, G.pins(), int(self.num('most', 6, 0, G.LIMIT)))
+            others.sort(key=lambda a: (not a.get('waiting'), a['id']))
+            lead = next((a for a in snap['agents'] if G.is_lead(a)), None) or {}
+            on = snap.get('running')
+            seen = {a['id'] for a in others}               # its number counts what no face beside it shows
+            count = (lead.get('unread') or 0) + sum(1 for a in snap['agents'] if not G.is_lead(a) and a['id'] not in seen and (a.get('waiting') or a.get('unread'))) if on else 0
+            rows = [('lead', 'blob', lead.get('avatarColor') or 'black', snap['mood'] if on else 'asleep', count)]
+            rows += [(a['id'], a.get('avatarShape'), a.get('avatarColor'), a.get('state', 'idle') if on else 'asleep', a.get('unread') or 0) for a in others]
+            waiting = snap['counts'].get('waiting', 0) if on else 0
+            name = snap['agents'][0].get('name') or '' if waiting and snap['agents'] and self.opts.get('show_name') is not False else ''
+            label = F.shorten(name, 13, 700, 90) + (' +%d' % (waiting - 1) if name and waiting > 1 else '')
+        state = (rows, over, label, bool(lead.get('waiting')), self.big, self.gap, self.opts.get('animate'))
+        if state == self.known:
+            return
+        self.known = state
+        had, now = {f['id']: f for f in self.rows}, time.monotonic()
+        for f in had.values():
+            f['there'], f['busy'] = False, True
+        for n, (key, shape, color, mood, unread) in enumerate(rows):
+            f = had.get(key)
+            if f is None:
+                seed = 0
+                for c in key.encode():
+                    seed = (seed * 31 + c) % 36000
+                f = had[key] = dict(id=key, p=1.0 if self.fresh or key == 'lead' else 0.0, start=now + n * .065, ahead=0 if key == 'lead' else seed % 1080 / 30,
+                                    mood=None, since=-9.0, ease=None)
+            if mood != f['mood']:
+                f['mood'], f['since'] = mood, now
+            f.update(there=True, busy=True, n=n, shape=shape if shape in G.SHAPES else 'blob', text='!' if (lead.get('waiting') if key == 'lead' else mood == 'waiting') else '' if not unread else '9+' if unread > 9 else str(unread),
+                     color=G.PALETTE.get(color) or (color if isinstance(color, str) and re.fullmatch('#[0-9A-Fa-f]{6}', color) else '#F0F0F2'))
+        self.rows = sorted(had.values(), key=lambda f: f['n'])
+        self.more.set('+%d' % over if over else '')
+        self.label.set(label)
+        self.place()
+        self.move_on()
+
+    def place(self):
+        n = sum(f['there'] for f in self.rows)
+        x = (self.BOX * self.big + (n - 1) * self.gap + (3 if n > 1 else 0)) if n else 0.0
+        for w in (self.more, self.label):
+            if w.text:
+                x = w.place(x + 5)
+        self.wide.t, self.spots = x, [('friends', 0, x)] if x else []
+
+    # --- motion
+    @property
+    def moves(self):
+        return self.opts.get('animate') is not False
+
+    def lively(self):
+        return self.moves and any(f['mood'] != 'asleep' for f in self.rows) or any(f['ease'] is None or f['busy'] for f in self.rows)
+
+    def near_at(self, x):
+        want = 0.0
+        if x is not None and self.rows and self.opts.get('follow') is True and abs(x - self.x - self.w / 2) < 420:
+            want = clamp((x - self.x - self.w / 2) / 160, -1, 1)
+        if want != self.gaze.t:
+            self.gaze.t = want
+            for f in self.rows:
+                f['busy'] = True
+            self.move_on()
+
+    def live(self, now, dt):
+        self.time += dt * self.percent('speed', 20, 300)
+        self.gaze.step(dt, .002)
+        k = 1 - math.exp(-dt * 9)
+        for f in list(self.rows):
+            mood = f['mood']
+            want = (dict(asleep=.66, idle=1, working=.74, unread=.9, waiting=1.22).get(mood, 1), float(mood == 'asleep'), float(mood == 'working'),
+                    float(mood == 'waiting'), .4 if mood == 'asleep' else 1.0)
+            old = f['ease'] or want
+            f['ease'] = tuple(w if abs(w - v) < .004 else v + (w - v) * k for v, w in zip(old, want))
+            if now >= f['start'] or not f['there']:
+                f['p'] = clamp(f['p'] + (dt if f['there'] else -dt) / .3, 0, 1)
+            f['busy'] = f['ease'] != want or f['p'] != f['there'] or not self.gaze.t == self.gaze.x
+            if not f['there'] and f['p'] <= 0:
+                self.rows.remove(f)
+
+    def pose(self, f, now):
+        """(how it is turned, how high, how large, its eyes: x, y, how far open, their slant), in units of 40 to a face."""
+        openness, asleep, working, waiting, _a = f['ease']
+        gaze = gaze_y = angle = hop = 0.0
+        breath, slant = 1.0, -28 + 20 * waiting - 6 * working
+        if self.moves:
+            far, s = self.percent('reach', 0, 250), self.time + f['ahead']
+            t, awake = s % 36, 1 - asleep
+            for a, b in zip(G.POSES, G.POSES[1:]):
+                if a[0] <= t < b[0]:
+                    k = clamp((t - a[0] - .25) / .48, 0, 1)
+                    k = k * k * (3 - 2 * k)
+                    gaze, gaze_y, slant = (a[i] + (b[i] - a[i]) * k for i in (1, 2, 3))
+                    break
+            most = max(1.0, far)                           # the eyes stay on the face
+            gaze, gaze_y, slant = clamp(gaze * far, -5.5, 5.5), clamp(gaze_y * far, -4, 4), -28 + (slant + 28) * min(far, 1.4)
+            gaze = gaze * (1 - .35 * working) + math.sin(s * 4.2) * 1.5 * min(most, far) * working
+            slant -= 8 * working
+            angle = (math.sin(s * 1.37) * 6 + math.sin(s * .63) * 2 + math.sin(s * 7) * 4 * waiting) * far * awake
+            hop = (math.sin(s * 2.3) * .9 - max(0, math.sin(s * 3)) * 1.1 * waiting) * far * awake
+            breath = 1 + .025 * math.sin(s * 2.1) * far * awake
+            openness *= 1 + .17 * math.sin(s * 1.8) * min(far, 1.5) * awake
+            for at in G.BLINKS:
+                d = abs(t - at)
+                if d < .15:
+                    openness *= 1 - awake * .88 * (1 - d / .15)
+            if f['mood'] == 'unread' and now - f['since'] < .65:
+                hop -= 2 * far * math.sin((now - f['since']) / .65 * math.pi)
+            gaze, gaze_y = gaze * awake, gaze_y * awake
+        slant += (-72 - slant) * asleep
+        if self.gaze.x:
+            gaze += (self.gaze.x * 5 - gaze) * abs(self.gaze.x)
+        if f['shape'] != 'blob':
+            gaze, gaze_y = gaze * .65, gaze_y * .65
+            angle += -18 if f['shape'] == 'tablet' else -12
+        return angle, hop, breath, gaze, gaze_y + .5 - 1.1 * working, max(2.2, 9.8 * openness), slant
+
+    # --- drawing
+    def show(self, snap, scale, now):
+        big = self.big
+        unit, x, at = self.BOX * big / 40, 0.0, []
+        for f in self.rows:
+            p = f['p'] ** 2 * (3 - 2 * f['p'])
+            x += self.gap * p if f['id'] != 'lead' else 0
+            at.append((f, x, p))
+        for f, x, p in reversed(at):                       # the first one lies on top: the others come out from behind it
+            if f['ease'] is None or p <= .01:
+                continue
+            angle, hop, breath, gaze, gaze_y, high, slant = self.pose(f, now)
+            alpha = p * f['ease'][4]
+            if alpha < .995:
+                snap.push_opacity(alpha)
+            snap.save()
+            snap.translate(point(x + 20 * unit, MID + hop * unit))
+            snap.rotate(angle)
+            snap.scale(unit * breath, unit * breath)
+            q = round(scale * unit * 2, 3)
+            self.stamp(snap, F.grok_body(f['shape'], f['color'], G.SHAPES), q)
+            for side in (-1, 1):
+                snap.save()
+                snap.translate(point(4 * side + gaze, gaze_y - side))
+                snap.rotate(slant)
+                near = max(2.5, round(high * 2) / 2)
+                snap.scale(1, high / near)
+                self.stamp(snap, F.grok_eye(near), q)
+                snap.restore()
+            snap.restore()
+            if alpha < .995:
+                snap.pop()
+            if f['text']:
+                self.badge(snap, f['text'], x + 21.5 * big, MID + 7.5 * big, p, scale)
+        for b in (*self.gone, *self.bodies):
+            b.put(snap, 1, scale, now)
+
+    @staticmethod
+    def stamp(snap, p, q):
+        snap.append_texture(p.at(q)[1], rect(-p.w / 2, -p.h / 2, p.w, p.h))
+
+    def badge(self, snap, text, x, y, p, scale):
+        k = max(.85, min(1.15, self.big))
+        w = 17 if len(text) > 1 else 12.5
+        snap.save()
+        snap.translate(point(round(x * scale) / scale, round(y * scale) / scale))
+        snap.scale(k * p, k * p)
+        q = round(scale * k, 3)
+        self.stamp(snap, F.dot(w, 12.5, self.colors['error'] if text == '!' else self.blue), q)
+        self.stamp(snap, F.text(text, 9.5, 900, ON), q)
+        snap.restore()
 
     def rises(self, spot):
         return False
 
-    def face(self, shape, color, shut, look):
-        return F.face(shape, color, shut, look, G.SHAPES)
+    def click(self, button, x, y):
+        tell({1: 'toggle', 2: 'read_all', 3: 'focus'}.get(button, 'state'))
 
-    def count_dot(self, urgent):
-        return F.dot(13, 13, self.colors['error'] if urgent else self.blue)
-
-    def count_text(self, words):
-        return F.text(words, 9.5, 900, ON)
-
-    def dancing(self):
-        return False
-
-    def show(self, snap, scale, now):
-        for b in (*self.gone, *self.bodies):
-            b.put(snap, 1, scale, now)
+    tooltip = Friends.tooltip
 
 
 FACES = dict(clock=Hours, agenda=Next, media=Tune, ruler=lambda name, bar: (Pile if bar.deck is not None else Apps)(name, bar), tray=Ways, bell=Notes, status=State, battery=Charge, record=Tape, grok=Squad)

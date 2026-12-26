@@ -146,6 +146,18 @@ def face(shape, color, shut, look, shapes):
     return pic(('fused face', shape, color, shut, look), 27, 27, paint, 0)
 
 
+def grok_body(shape, color, shapes):
+    """The same without eyes, 40 across; and one eye."""
+    def paint(cr):
+        K.vector(cr, '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><g fill="%s" color="%s">%s</g></svg>'
+                 % (color, color, shapes.get(shape) or shapes['blob']), 40)
+    return pic(('grok body', shape, color), 40, 40, paint, 0)
+
+
+def grok_eye(high):
+    return dot(4.2, high, '#16161c')
+
+
 def on_glass(picture, key, ink):
     """The icon of a program without the edge that stickers have. One that is only a dark sign (a tool, a pen) takes the colour of the
     words: it would not be seen on dark glass."""
