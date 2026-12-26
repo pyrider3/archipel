@@ -915,7 +915,7 @@ class Host:
         """Whether recordings and shared screens show the islands of the bar (niri/archipel-hide.kdl): only while the bar draws their
         glass. In every other look they take pictures of the screen, and must not find themselves in them."""
         rules = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'niri'
-        file, seen = rules / 'archipel-hide.kdl', self.settings.bar['face'] == 'fused' and self.settings.glass in ('light', 'dark') and pane.melts() and not self.settings.framed
+        file, seen = rules / 'archipel-hide.kdl', self.settings.bar['face'] == 'fused' and self.settings.glass in pane.MELTING and pane.melts() and not self.settings.framed
         try:
             if seen != file.exists() or file.name not in (rules / 'archipel.kdl').read_text():
                 return
@@ -969,7 +969,7 @@ class Host:
         """join NAME w: may it, and where? go: its first picture is there. leave: it shrinks back. done: it is gone."""
         if 'join' in d:
             for window, bar in self.bars.values():
-                if bar.face != 'fused' or self.settings.glass not in ('light', 'dark') or not pane.melts() or not window.get_visible() or not bar.reveal.t or bar.edit:
+                if bar.face != 'fused' or self.settings.glass not in pane.MELTING or not pane.melts() or not window.get_visible() or not bar.reveal.t or bar.edit:
                     continue
                 c = next((c for c in bar.all() if c.name == d['join'] and c.w > 0), None)
                 if c is None:
@@ -980,7 +980,7 @@ class Host:
                     continue
                 at.update(bar=bar, component=c)
                 top = bar.off + (UNITS - 34) / 2 * k
-                return dict(ok=True, x=g.x * k if g else 0.0, top=top, high=34 * k, l=(c.x - 6) * k, r=(c.x + c.w + 6) * k, k=k, light=self.settings.glass == 'light',
+                return dict(ok=True, x=g.x * k if g else 0.0, top=top, high=34 * k, l=(c.x - 6) * k, r=(c.x + c.w + 6) * k, k=k, light=self.settings.glass == 'light', solid=self.settings.colors['surface'] if self.settings.glass == 'black' else None,
                             group={'start': 0, 'center': 1}.get(next((n for n, v in bar.parts.items() if c in v), ''), 2), width=bar.get_width(),
                             spots={s[0]: [(c.x + s[1]) * k, (c.x + s[2]) * k] for s in getattr(c, 'spots', ())})
             return dict(ok=False)

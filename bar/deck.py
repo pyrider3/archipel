@@ -369,15 +369,20 @@ class Deck:
         self.thumb, self.total = th, y
         return tops
 
+    def peep(self):
+        """How much of DOWN there is room for: the closed stack ends above the windows, in the free space below the bar."""
+        s = self.bar.settings
+        return clamp((s.air - .5) / s.zoom / DOWN[-1], 0, 1)
+
     def boxes(self):
         """[(sheet, x, y, w, h, radius, how far back, how far it has opened)], the one in front first."""
         k0, w, out = clamp(self.open.x, 0, 1.05), self.w.x, []
         tops = self.measure() if k0 > 0 or self.out else None
-        n = len(self.sheets)
+        n, peep = len(self.sheets), self.peep()
         for s in self.sheets.values():
             d = 0.0 if s.fly is not None else max(0.0, s.d.x)
             a = min(int(d), 1)
-            low = mix(DOWN[a], DOWN[a + 1], min(1.0, d - a))
+            low = mix(DOWN[a], DOWN[a + 1], min(1.0, d - a)) * peep
             ww, y, h, r, e = w - NARROW * min(d, 2.4), TOP + low, HIGH, F.ROUND, 0.0
             if tops:
                 i = min(int(d), n - 1)
@@ -764,7 +769,7 @@ class Sheets:
     def glass(self, boxes):
         d, bar = self.deck, self.deck.bar
         surface = self.top.get_surface()
-        if surface is None or not P.melts() or d.bar.settings.glass not in ('light', 'dark'):
+        if surface is None or not P.melts() or bar.settings.glass not in P.MELTING:
             return False
         lib, six, k = P.glass(), c.c_double * 6, bar.k
         mid = d.middle
@@ -772,12 +777,12 @@ class Sheets:
         if not shapes:
             return False
         self.lens = self.lens or lib.lens_new()
-        light = 1.0 if d.light else 0.0
+        light, smoke, edge, tune = P.clay(bar.settings.glass)
         l, t = min(s[0] for s in shapes), min(s[1] for s in shapes)
         r, b = max(s[0] + s[2] for s in shapes), max(s[1] + s[3] for s in shapes)
-        if not lib.lens_set(self.lens, hash(surface), (c.c_double * 13)(l, t, r - l, b - t, 17, 1, light, .72, 1, 1.0 if light else .55, 0, 0, 0), 0.0, 1, 1):
+        if not lib.lens_set(self.lens, hash(surface), (c.c_double * 13)(l, t, r - l, b - t, 17, 1, light, smoke, 1, edge, 0, 0, 0), 0.0, 1, 1):
             return False
-        lib.lens_tune(self.lens, (c.c_double * 8)(17, 17, 6.5, 6.5, 0, 0, .87, .8))
+        lib.lens_tune(self.lens, (c.c_double * 8)(*tune))
         for i in range(max(len(shapes), len(self.lent))):
             lib.lens_shape(self.lens, i, 1, six(*(shapes[i] if i < len(shapes) else (0,) * 6)))
         lib.lens_lend(self.lens, 1)
@@ -897,12 +902,13 @@ class Field(Gtk.Widget):
         surface = s.top.get_surface()
         scale = (surface.get_scale() if surface else 1.0) * bar.k
         boxes = d.boxes()
-        if not s.glass(boxes):
+        black = bar.settings.glass == 'black'
+        if not s.glass(boxes) or black:
             snap.save()
             self.go(snap, bar, d, scale)
             for x, y, w, h, r, _m in d.shapes(boxes):
                 snap.push_rounded_clip(rounded(x, y, w, h, r))
-                snap.append_color(rgba('#f7f8fc' if d.light else '#15161c', .93), rect(x, y, w, h))
+                snap.append_color(rgba(bar.settings.colors['surface']) if black else rgba('#f7f8fc' if d.light else '#15161c', .93), rect(x, y, w, h))
                 snap.pop()
             snap.restore()
         snap.save()

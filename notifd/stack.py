@@ -386,7 +386,7 @@ class Stack:
         """Every card is a body of glass: a drop at the bell, which lets go of the bar when it is on its way."""
         surface = self.win.get_surface()
         if surface is None or not self.win.get_mapped():
-            return
+            return {}
         bodies = {}
 
         def add(cx, cy, w, h, r, p, more=1.0):
@@ -414,6 +414,7 @@ class Stack:
             self.lens.lend(surface, bodies)
         else:
             self.lens.off()
+        return bodies
 
     def _title(self):
         return '通知 · %d' % len(self.mgr.history) if self.mgr.history else '没有通知'
@@ -433,7 +434,9 @@ class Stack:
     def draw(self, area, cr, W, H):
         th, glass, words = THEME, gfx.joined(), self._words()
         if glass:
-            self._glass()
+            for x, y, w, h, r, _melt in self._glass().values():
+                rrect(cr, x, y, w, h, r)
+                gfx.solid_fill(cr)
         ha = clamp(self.head_a.x)
         cr.translate(0, TOPPAD)
         if ha > .01:

@@ -147,6 +147,7 @@ class Settings:
         self.gap = gap() if self.drawn else 0
         air = float(self.bar['air'])
         air = self.gap / 2 if air < 0 else min(16.0, air)
+        self.air = air
         self.tall = max(12, round(thick * self.zoom + 2 * air)) if self.drawn else int(thick)          # down to where the windows begin
         self.zone = max(1, self.tall - self.gap)                # niri adds the gap itself
         self.framed = table(self.store.get('frame')).get('enabled') is True      # islands/frame instead of the bar

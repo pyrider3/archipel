@@ -966,6 +966,15 @@ def _prepare(force):
     return True
 
 
+def solid_fill(cr):
+    """Fill the current path in the colour of the bar, if that is black and this island a part of it."""
+    solid = (joined() or {}).get('solid')
+    if solid:
+        cr.set_source_rgb(*(int(solid[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+        cr.fill()
+    cr.new_path()
+
+
 def panel_fill(cr, black=(.016, .016, .022), rim=.07):
     """Fill and rim the CURRENT PATH as an island: black, or liquid glass when the style says so.
 
@@ -981,6 +990,15 @@ def panel_fill(cr, black=(.016, .016, .022), rim=.07):
         return
     if style() == 'liquid' and _liq['src'] is not None:
         return _liquid_fill(cr)
+    if _join['on'] and _lens_lib['now'] is not None:     # black, melting with the bar: niri draws the necks, this the body, without a rim
+        body = cr.copy_path()
+        if _lens_fill(cr):
+            cr.new_path()
+            cr.append_path(body)
+            solid_fill(cr)
+            return
+        cr.new_path()
+        cr.append_path(body)
     cr.set_source_rgb(*black)
     cr.fill_preserve()
     cr.set_source_rgba(1, 1, 1, rim)
@@ -1719,10 +1737,11 @@ class Lens:
         lib, info = _lens_lib['lib'], _join['info']
         l, t = min(s[0] for s in shapes.values()), min(s[1] for s in shapes.values())
         r, b = max(s[0] + s[2] for s in shapes.values()), max(s[1] + s[3] for s in shapes.values())
-        what = _lens_lib['array'](l, t, r - l, b - t, 17, 1, 1.0 if info['light'] else 0.0, .72, 1, 1.0 if info['light'] else .55, 0, 0, 0)
+        solid = bool(info.get('solid'))                 # black: see clay() in bar/pane.py
+        what = _lens_lib['array'](l, t, r - l, b - t, 17, 1, 1.0 if info['light'] else 0.0, 1 if solid else .72, 1, 0 if solid else 1.0 if info['light'] else .55, 0, 0, 0)
         if not lib.lens_set(self.lens, hash(surface), what, 0.0, 1, 1):
             return False
-        lib.lens_tune(self.lens, _lens_lib['tune'](17, 17, 6.5, 6.5, 0, 0, .87, .8))
+        lib.lens_tune(self.lens, _lens_lib['tune'](*((0, 0, 1, 1) if solid else (17, 17, 6.5, 6.5)), 0, 0, .87, .8))
         for i in {*shapes, *self.lent}:
             lib.lens_shape(self.lens, i, info['group'], _lens_lib['six'](*shapes.get(i, (0,) * 6)))
         lib.lens_lend(self.lens, 1)
@@ -1805,7 +1824,7 @@ def join(name, w=0.0, shared=False):
     j = _join
     if j['on'] and j['name'] == name and not j['left'] and abs(j['w'] - w) < .5:
         return j['info']
-    if _flat['on'] or style() != 'liquid' or paper() or not _lens_start() or _lens_lib['can'] < 5:
+    if _flat['on'] or style() not in ('liquid', 'black') or paper() or not _lens_start() or _lens_lib['can'] < 5:
         return None
     try:
         if j['sock'] is None:

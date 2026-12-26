@@ -483,8 +483,11 @@ class Glass:
             if (g is None or g.section != section) and all(rest) and pairs[-1][0] == keys[1]:       # they are one again
                 self.edges[keys[0]] = self.edges.pop(keys[1])
                 pairs, rest = [(keys[0], self.edges[keys[0]])], rest[-1:]
-            for (_key, pair), settled in zip(pairs, rest):
-                out.append((section, *(snap_to(s.x) if settled else s.x for s in pair)))
+            for (key, pair), settled in zip(pairs, rest):
+                l, r = (snap_to(s.x) if settled else s.x for s in pair)
+                if key in want and self.bar.settings.glass == 'black':      # white words must not run ahead of the black below them
+                    l, r = min(l, want[key][0] + inset - 5), max(r, want[key][1] - inset + 5)
+                out.append((section, l, r))
         return out
 
     def home(self, component):
@@ -507,23 +510,30 @@ class Glass:
                 pieces = [p for p in pieces if p[0] != 'center']
             if not deck.out:
                 more = [(x + deck.middle, y + lift, *rest) for x, y, *rest in deck.shapes(deck.boxes())]
-        if settings.glass in ('light', 'dark') and self.melt(pieces, top + lift, alpha, light, more):
-            pass
+        if settings.glass in P.MELTING and self.melt(pieces, top + lift, alpha, settings.glass, more):
+            if settings.glass == 'black':
+                self.fill(snap, pieces, more, top, rgba(settings.colors['surface']))
         else:
             self.gone()
             fill = rgba(settings.colors['surface']).copy()
             if settings.glass in ('light', 'dark'):
                 fill = rgba('#f7f8fc' if light else '#15161c', .88).copy()
-            for l, y, w, h, round_ in [(l, top, r - l, THICK, ROUND) for _s, l, r in pieces] + [m[:5] for m in more[::-1]]:
-                shape = rounded(l, y, w, h, round_)
-                snap.append_outset_shadow(shape, rgba('#000000', .26), 0, 3, 0, 9)
-                snap.push_rounded_clip(shape)
-                snap.append_color(fill, rect(l, y, w, h))
-                snap.pop()
+            self.fill(snap, pieces, more, top, fill, True)
         if self.drop.there:
             self.drop.draw(snap, settings.colors['accent'])
 
-    def melt(self, pieces, y, alpha, light, more=()):
+    @staticmethod
+    def fill(snap, pieces, more, top, colour, shadow=False):
+        """The pieces in one plain colour."""
+        for l, y, w, h, round_ in [(l, top, r - l, THICK, ROUND) for _s, l, r in pieces] + [m[:5] for m in more[::-1]]:
+            shape = rounded(l, y, w, h, round_)
+            if shadow:
+                snap.append_outset_shadow(shape, rgba('#000000', .26), 0, 3, 0, 9)
+            snap.push_rounded_clip(shape)
+            snap.append_color(colour, rect(l, y, w, h))
+            snap.pop()
+
+    def melt(self, pieces, y, alpha, kind, more=()):
         native = self.bar.get_native()
         surface = native.get_surface() if native else None
         if surface is None or not surface.get_mapped() or not P.melts() or not (pieces or more):
@@ -533,8 +543,8 @@ class Glass:
         r = max([p[2] for p in pieces] + [m[0] + m[2] for m in more])
         k, off = self.bar.k, self.bar.off                  # niri counts in the window's own units
         y = y * k + off
-        what = (l * k, y, (r - l) * k, THICK * k, ROUND * k, round(alpha, 3), 1.0 if light else 0.0, .72, 1.0, 1.0 if light else .55, 0.0, 0.0, 0.0)
-        tune = (17.0, 17.0, 6.5, 6.5, 0.0, 0.0, .87, .8)
+        light, smoke, edge, tune = P.clay(kind)
+        what = (l * k, y, (r - l) * k, THICK * k, ROUND * k, round(alpha, 3), light, smoke, 1.0, edge, 0.0, 0.0, 0.0)
         shapes = {i: (GROUPS[s], (a * k, y, (b - a) * k, THICK * k, ROUND * k, 30.0 * k)) for i, (s, a, b) in enumerate(pieces)}
         for i, m in enumerate(more, len(pieces)):
             if i < 12:
