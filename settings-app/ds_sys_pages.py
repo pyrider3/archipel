@@ -507,7 +507,7 @@ def page_input(app):
 
 
 # ================================================================== Power & battery
-IDLE_TIMES = [(0, '从不'), (60, '1 分钟'), (120, '2 分钟'), (300, '5 分钟'), (600, '10 分钟'), (900, '15 分钟'), (1800, '30 分钟'), (3600, '1 小时')]
+IDLE_TIMES = [(0, '从不'), (60, '1 分钟'), (120, '2 分钟'), (300, '5 分钟'), (600, '10 分钟'), (660, '11 分钟'), (900, '15 分钟'), (1800, '30 分钟'), (3600, '1 小时')]
 LID = [('suspend', '睡眠'), ('lock', '只锁屏'), ('ignore', '什么都不做'), ('poweroff', '关机')]
 
 
@@ -538,17 +538,29 @@ def page_power(app):
         st['bat'] = S.battery()
         app.request_draw()
 
-    def idle(name):
+    def idle(name, usual=0):
         def get():
-            if not B.ncfg_get('idle.behavior.%s.enabled' % name, False):
+            b = B.ncfg_get('idle.behavior.%s' % name)
+            b = b if isinstance(b, dict) else {}
+            # Match bar/services/session.py exactly so the UI never lies about active timeouts
+            enabled = b.get('enabled', bool(b) or bool(usual))
+            if not enabled:
                 return 0
-            return int(float(B.ncfg_get('idle.behavior.%s.timeout' % name, 600)))
+            return int(float(b.get('timeout', usual or 600)))
 
         def set_(v):
             if not v:
                 return B.ncfg_set('idle.behavior.%s.enabled' % name, False)
             return B.ncfg_set('idle.behavior.%s.timeout' % name, float(v)) and B.ncfg_set('idle.behavior.%s.enabled' % name, True)
         return get, set_
+
+    def idle_opts(name, usual=0):
+        cur = idle(name, usual)[0]()
+        opts = list(IDLE_TIMES)
+        if cur and cur not in dict(opts):
+            opts.append((cur, '%d 分钟' % round(cur / 60) if cur >= 60 else '%d 秒' % cur))
+            opts.sort(key=lambda x: x[0])
+        return opts
 
     def charge(v):
         GLib.idle_add(app.toast, '请在弹出的窗口里输入系统密码')
@@ -579,10 +591,10 @@ def page_power(app):
         items += [Section('电池保护', '修改需要输入一次系统密码；重启后依然有效'),
                   Group(Seg('充电上限', '充到这里就停', [(60, '60%'), (70, '70%'), (80, '80%'), (90, '90%'), (100, '充满')],
                             lambda: st['bat']['limit'], charge, 100))]
-    items += [Section('空闲时', '没有操作多久之后'),
-              Group(Choice('关闭屏幕', None, IDLE_TIMES, *idle('screen-off'), 0),
-                    Choice('自动锁屏', None, IDLE_TIMES, *idle('lock'), 0),
-                    Choice('自动睡眠', '睡眠前会先锁屏', IDLE_TIMES, *idle('lock-and-suspend'), 0),
+    items += [Section('空闲时', '没有操作多久之后（与后台 swayidle 策略完全一致）'),
+              Group(Choice('关闭屏幕', None, idle_opts('screen-off', 660), *idle('screen-off', 660), 660),
+                    Choice('自动锁屏', None, idle_opts('lock', 0), *idle('lock', 0), 0),
+                    Choice('自动睡眠', '睡眠前会先锁屏', idle_opts('lock-and-suspend', 0), *idle('lock-and-suspend', 0), 0),
                     Switch('睡眠前锁屏', '合盖或手动睡眠时也先锁屏', lambda: B.ncfg_get('lockscreen.lock_before_suspend', True),
                            lambda v: B.ncfg_set('lockscreen.lock_before_suspend', v), True)),
               Section('合上盖子时', '修改需要输入一次系统密码'),
@@ -696,16 +708,31 @@ def page_datetime(app):
         GLib.idle_add(app.toast, '时区已改为 %s' % v if okv else '没有改：密码窗口被取消了')
         return None
 
+    def set_coord(key):
+        def fn(v):
+            s = (v or '').strip()
+            if not s:
+                return B.ncfg_set('weather.' + key, '')
+            try:
+                return B.ncfg_set('weather.' + key, round(float(s), 4))
+            except ValueError:
+                return False
+        return fn
+
     tz_choice = Choice('时区', None, zones, lambda: ti['tz'], set_tz, None)
     langs = [('zh_CN.UTF-8', '简体中文'), ('en_US.UTF-8', 'English')]
-    return Page('日期、语言与城市',
+    return Page('日期、语言与天气',
         Group(Info(now_text, 44)),
         Section('时间'),
         Group(Switch('自动同步时间', '联网自动校准；可能需要输入系统密码', lambda: ti['ntp'], S.set_ntp, True),
               tz_choice,
               Text('其他时区', '输入如 Europe/Paris，回车确认', lambda: '', set_tz, 'Region/City')),
-        Section('城市', '天气、日出日落用它'),
-        Group(Text('城市', '如「北京」或 Shanghai；回车确认', lambda: B.ncfg_get('location.address', ''), lambda v: B.ncfg_set('location.address', v), '没有设置')),
+        Section('城市与天气', '天气预报、夜间模式日出日落时间都用这里的位置；填写经纬度后优先按坐标查询'),
+        Group(Text('城市', '如「北京」或 Shanghai', lambda: B.ncfg_get('location.address', ''), lambda v: B.ncfg_set('location.address', v), '没有设置'),
+              Text('手动纬度 (Latitude)', '留空则按城市自动定位，如 37.8706', lambda: str(B.ncfg_get('weather.latitude', '') or ''), set_coord('latitude'), '自动'),
+              Text('手动经度 (Longitude)', '留空则按城市自动定位，如 112.5489', lambda: str(B.ncfg_get('weather.longitude', '') or ''), set_coord('longitude'), '自动'),
+              Step('天气刷新间隔', '多久从 Open-Meteo 同步一次', 10, 120, lambda: int(B.ncfg_get('weather.interval_min', 30) or 30),
+                   lambda v: B.ncfg_set('weather.interval_min', int(v)), 30, step=5, suffix=' 分钟')),
         Section('语言', '界面语言写进 niri 的环境变量，重新登录后所有应用生效'),
         Group(Seg('界面语言', None, langs, S.session_lang, S.set_session_lang, 'en_US.UTF-8'),
               Info('启动器（Super + 空格）始终是中文；输入法在「键盘与触控板」里设置。', 44)))
@@ -752,15 +779,16 @@ def page_home(app):
     def go(key):
         return lambda: app.go(key)
 
+    import theme_engine as TE
     t = {
+        'dark': dict(title='深色模式', icon='palette', set=lambda v: TE.system_scheme_set('dark' if v else 'light'), go=go('theme')),
         'wifi': dict(title='Wi‑Fi', icon='wifi', set=S.wifi_set_enabled, go=go('wifi')),
         'bt': dict(title='蓝牙', icon='bluetooth', set=S.bt_set_powered, go=go('bt')),
         'night': dict(title='夜间模式', icon='moon', set=lambda v: B.ncfg_set('nightlight.enabled', v), go=go('display')),
         'dnd': dict(title='勿扰', icon='bell', set=_set_dnd, go=go('noti')),
         'saver': dict(title='省电模式', icon='leaf', set=lambda v: S.power_set_profile('power-saver' if v else 'balanced'), go=go('power')),
-        'air': dict(title='飞行模式', icon='plane', set=S.airplane_set, go=go('wifi')),
     }
-    tiles = Tiles([t[k] for k in ('wifi', 'bt', 'night', 'dnd', 'saver', 'air')])
+    tiles = Tiles([t[k] for k in ('dark', 'wifi', 'bt', 'night', 'dnd', 'saver')])
     touch = Touch()
     vol = Step('音量', None, 0, 150, lambda: S.audio_volume('sinks'), wrap(touch, 'vol', lambda v: S.audio_set_volume('sinks', v)), 50, step=1, suffix='%')
     vol.live_apply = True
@@ -777,18 +805,21 @@ def page_home(app):
         return st['summary'] or '正在读取…'
 
     def refresh():
-        on = {'wifi': S.wifi_enabled(), 'bt': S.bt_powered(), 'night': bool(B.ncfg_get('nightlight.enabled', False)),
-              'dnd': _dnd(), 'saver': S.power_profile() == 'power-saver', 'air': S.airplane()}
+        is_dark = TE.system_scheme_get() == 'dark'
+        on = {'dark': is_dark, 'wifi': S.wifi_enabled(), 'bt': S.bt_powered(), 'night': bool(B.ncfg_get('nightlight.enabled', False)),
+              'dnd': _dnd(), 'saver': S.power_profile() == 'power-saver'}
         d = S.net_details()
         paired = [x for x in S.bt_devices()[0] if x['connected']] if on['bt'] else []
         b = S.battery()
         prof = {'power-saver': '省电', 'balanced': '平衡', 'performance': '性能'}.get(S.power_profile(), '')
-        subs = {'wifi': d['ssid'] if (on['wifi'] and d['ssid']) else ('未连接' if on['wifi'] else '关'),
+        pal_id = TE.current_palette_id()
+        pal_name = TE.PALETTE_BY_ID.get(pal_id, {}).get('name', '壁纸取色' if pal_id == 'wallpaper' else pal_id)
+        subs = {'dark': ('深色 · ' if is_dark else '浅色 · ') + pal_name,
+                'wifi': d['ssid'] if (on['wifi'] and d['ssid']) else ('未连接' if on['wifi'] else '关'),
                 'bt': ('、'.join(x['name'] for x in paired) if paired else '开，未连接') if on['bt'] else '关',
                 'night': ('开' if on['night'] else '关') + ' · %d K' % int(B.ncfg_get('nightlight.temperature_night', 4000)),
                 'dnd': '只有紧急通知会响' if on['dnd'] else '关',
-                'saver': '当前：%s' % prof if prof else '',
-                'air': '所有无线已关闭' if on['air'] else '关'}
+                'saver': '当前：%s' % prof if prof else ''}
         v, br = S.audio_volume('sinks'), S.brightness()
         parts = []
         if b:
@@ -810,11 +841,11 @@ def page_home(app):
             st['summary'] = ' · '.join(parts)
         ui_do(app, apply)
 
-    links = Links([('theme', '主题色盘', '预设色盘、壁纸取色、深浅色', 'palette'), ('wallpaper', '壁纸', '多屏壁纸与幻灯片轮播', 'image'),
+    links = Links([('theme', '主题与色盘', '深浅色、10 套色盘、壁纸取色', 'palette'), ('wallpaper', '壁纸', '多屏壁纸与幻灯片轮播', 'image'),
                    ('style', '整体风格', '黑色岛、通透液态、Material', 'sparkle'), ('parts', '顶栏', '每一块单独设，拖着换位置', 'bar'),
-                   ('rules', '窗口规则', '按应用浮动、列宽、模糊、圆角', 'window'), ('lock', '锁屏', '模糊、时钟格式、欢迎语', 'lock'),
-                   ('shortcuts', '快捷键', '查看与自定义 niri 快捷键', 'shortcut'), ('presets', '配置方案', '保存切换方案、导出与回滚', 'layers'),
-                   ('diag', '运行状态', '栏上组件是否正常', 'pulse')],
+                   ('rules', '窗口规则', '按应用浮动、列宽、模糊、透明', 'window'), ('lock', '锁屏', '模糊、时钟格式、欢迎语', 'lock'),
+                   ('shortcuts', '快捷键', '按键录制与自定义 niri 键位', 'shortcut'), ('presets', '方案与备份', '保存切换方案、导出与回滚', 'layers'),
+                   ('services', '服务与状态', '组件监控与后台服务热开关', 'pulse')],
                   lambda k: go(k)())
     live(app, 'home', refresh, 3)
     return Page('首页',

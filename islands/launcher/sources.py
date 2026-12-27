@@ -48,15 +48,15 @@ ACTIONS = [
 
 
 # what else the pages of the settings app are looked for by
-ABOUT = dict(wifi='网络 无线 热点 VPN 代理', bt='耳机 蓝牙设备', sound='音量 扬声器 麦克风 提示音 静音', display='亮度 缩放 分辨率 刷新率 护眼 夜间 色温 屏幕 旋转',
-             style='主题 强调色 液态玻璃 颜色', theme='色盘 配色 深色 浅色 壁纸取色 HEX 吸管 Catppuccin Tokyo Gruvbox Nord', wallpaper='背景 桌面背景 幻灯片 轮播 多屏', we='动态壁纸 wallpaper',
-             niri='窗口 圆角 阴影 间距 描边 边框 标题栏', rules='窗口规则 浮动 平铺 列宽 隐私 录屏隐藏 app-id', bar='顶栏 胶囊 字体 大小 层级 厚度 留白', parts='顶栏 组件 排列',
-             monitors='多屏 显示器 后台服务 天气 经纬度', glass='窗口 透明度 不透明 模糊 磨砂', columns='窗口 列宽 居中 焦点', motion='动画 物理 果冻 速度',
-             dock='程序坞 弹窗 音量条 OSD 固定应用', lock='锁屏 hyprlock 模糊 欢迎语 密码', shortcuts='快捷键 键位 绑定 keybinds 热键',
-             presets='配置方案 预设 备份 导入 导出 回滚 重置 profile', shot='截图 录屏 翻译', ai='密钥 Claude 翻译 一句话',
+ABOUT = dict(wifi='网络 无线 热点 VPN 代理 飞行模式', bt='耳机 蓝牙设备', sound='音量 扬声器 麦克风 提示音 静音', display='亮度 缩放 分辨率 刷新率 护眼 夜间 色温 屏幕 旋转',
+             style='主题 强调色 液态玻璃 颜色', theme='色盘 配色 深色 浅色 深色模式 壁纸取色 HEX 吸管 Catppuccin Tokyo Gruvbox Nord', wallpaper='背景 桌面背景 幻灯片 轮播 多屏', we='动态壁纸 wallpaper',
+             niri='窗口 圆角 阴影 间距 描边 边框 标题栏', rules='窗口规则 浮动 平铺 列宽 隐私 录屏隐藏 透明度 app-id', bar='顶栏 胶囊 字体 大小 层级 边距 留白', parts='顶栏 组件 排列',
+             monitors='多屏 显示器 布局', glass='窗口 透明度 不透明 模糊 磨砂', columns='窗口 列宽 居中 焦点', motion='动画 物理 果冻 速度',
+             dock='程序坞 弹窗 音量条 OSD 固定应用', lock='锁屏 hyprlock 模糊 欢迎语 密码', shortcuts='快捷键 键位 绑定 录制 keybinds 热键',
+             presets='配置方案 预设 备份 导入 导出 回滚 重置 profile', services='后台服务 运行状态 重启组件 诊断', tools='截图 录屏 翻译 密钥 Claude 一句话 AI',
              custom='组件 自定义', launcher='搜索 启动器 搜索引擎', tray='托盘图标', noti='勿扰 消息 通知 位置 静音', clock='时间 番茄钟 天气 秒 格式', media='音乐 播放器 频谱',
-             notion='规划 日历 待办', hub='工作区', input='触控板 鼠标 键盘 输入法 滚动', power='电池 省电 空闲 合盖 休眠 性能', defaults='浏览器 打开方式', startup='自启动 开机启动 自启',
-             datetime='时区 语言 日期', diag='重启组件 诊断', more='关于 系统信息')
+             notion='规划 日历 待办', hub='工作区', input='触控板 鼠标 键盘 输入法 滚动', power='电池 省电 空闲 息屏 合盖 休眠 性能', defaults='浏览器 打开方式', startup='自启动 开机启动 自启',
+             datetime='时区 语言 日期 天气 城市 经纬度', more='关于 系统信息')
 
 
 class Hit:

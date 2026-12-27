@@ -16,7 +16,7 @@ class Service:
         self.gone = None                     # since when the frame is missing
 
     def tick(self, now, alone):
-        if now < self.next:
+        if not alone or now < self.next:
             return
         self.next = now + 3
         for name, (path, usual) in ISLANDS.items():

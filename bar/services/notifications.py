@@ -17,6 +17,9 @@ class Service:
         self.owner = there
 
     def tick(self, now, alone):
+        if not alone:
+            self.missing = None
+            return
         if self.owner:
             self.missing = None
             return

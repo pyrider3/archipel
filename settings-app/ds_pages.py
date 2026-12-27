@@ -56,24 +56,25 @@ def page_notifications(app):
         B.run(['notify-send', '-a', '桌面设置', '测试通知', '位置、宽度与停留时长设置已生效'])
         app.toast('已发送测试通知')
 
+    is_toast = lambda: get('style', 'card') in ('card', 'frost')
     return Page('通知',
         Section('样式', '新通知和历史通知的外观与出场方式'),
         Group(Seg('通知样式', '切换立即生效', [('card', '深色卡片'), ('frost', '亮色磨砂'), ('island', '灵动岛'), ('capsule', '栏内胶囊'), ('bell', '铃铛摇出')],
                   lambda: get('style', 'card'), lambda v: set_('style', v), 'card'),
               Button('发送测试通知', '预览当前通知样式、位置与音效', '测试', send_test)),
-        Section('位置与尺寸', '适用于「深色卡片」和「亮色磨砂」弹窗'),
+        Section('弹窗位置与尺寸', '仅「深色卡片」和「亮色磨砂」模式支持调整位置与卡片宽度').when(is_toast),
         Group(Choice('弹出位置', None, [('top-right', '右上角'), ('top-left', '左上角'), ('top-center', '顶部居中'), ('bottom-right', '右下角'), ('bottom-left', '左下角')],
                      *C('notifications.position', 'top-right'), 'top-right'),
               Step('卡片宽度', None, 260, 480, *C('notifications.width', 360), 360, step=10, suffix=' px'),
-              Step('最多同时显示', None, 1, 10, *C('notifications.max_visible', 5), 5, suffix=' 条'),
-              Step('历史记录保留上限', None, 20, 500, *C('notifications.history_limit', 150), 150, step=10, suffix=' 条')),
-        Section('停留时长', '按通知紧急程度分别控制自动消失时间'),
+              Step('最多同时显示', None, 1, 10, *C('notifications.max_visible', 5), 5, suffix=' 条')).when(is_toast),
+        Section('停留时长与历史', '按通知紧急程度分别控制自动消失时间'),
         Group(Step('低优先级停留', None, 2, 20, lambda: round(float(B.ncfg_get('notifications.timeout_low', 4.5))),
                    lambda v: B.ncfg_set('notifications.timeout_low', float(v)), 5, suffix=' 秒'),
               Step('普通通知停留', None, 2, 30, lambda: round(float(B.ncfg_get('notifications.timeout_normal', 7.0))),
                    lambda v: B.ncfg_set('notifications.timeout_normal', float(v)), 7, suffix=' 秒'),
               Step('紧急通知停留', '0 秒为一直停留直到手动关闭', 0, 60, lambda: round(float(B.ncfg_get('notifications.timeout_critical', 0))),
-                   lambda v: B.ncfg_set('notifications.timeout_critical', float(v)), 0, step=5, fmt=lambda v: '常驻' if v == 0 else '%d 秒' % v)),
+                   lambda v: B.ncfg_set('notifications.timeout_critical', float(v)), 0, step=5, fmt=lambda v: '常驻' if v == 0 else '%d 秒' % v),
+              Step('历史记录保留上限', None, 20, 500, *C('notifications.history_limit', 150), 150, step=10, suffix=' 条')),
         Section('按应用静音', '匹配到的应用不弹出气泡也不响（仍记入历史；紧急通知除外）'),
         Group(Text('静音应用列表', '应用名或 desktop id，用逗号隔开，如 firefox, slack', muted_get, muted_set, '留空不屏蔽')),
         Section('声音', '低优先级通知不响；免打扰时只有紧急通知会响'),
@@ -169,8 +170,20 @@ def page_wallpaper(app):
     files = sorted([p for p in WALL_DIR.rglob('*') if p.suffix.lower() in IMG_EXT])[:1000] if WALL_DIR.exists() else []
     outs = S.outputs()
     targets = [('', '全部屏幕（默认）')] + [(o['name'], ('内置屏幕 · ' if o['name'].startswith('eDP') else '') + o['name']) for o in outs]
-    state = {'target': '', 'cur': B.wall_get()}
+    state = {'target': '', 'cur': B.wall_get(), 'we': bool(B.we_current())}
     thumbs = {}
+
+    def sync_we():
+        state['we'] = bool(B.we_current())
+        state['cur'] = cur_wall()
+
+    def stop_we():
+        def work():
+            B.we_stop()
+            state['we'] = False
+            GLib.idle_add(app.toast, '已停止动态壁纸，现在显示静态壁纸')
+            app.request_draw()
+        threading.Thread(target=work, daemon=True).start()
 
     def cur_wall():
         t = state['target']
@@ -199,7 +212,10 @@ def page_wallpaper(app):
             app.request_draw()
         threading.Thread(target=work, daemon=True).start()
         state['cur'] = key
-        app.toast(('已为 %s 更换壁纸' % tgt) if tgt else '壁纸已更换')
+        if state['we']:
+            app.toast('已保存静态壁纸（停止动态壁纸后可见）')
+        else:
+            app.toast(('已为 %s 更换壁纸' % tgt) if tgt else '壁纸已更换')
 
     def nav(cmd):
         def go():
@@ -222,19 +238,21 @@ def page_wallpaper(app):
 
     def extract_now():
         p = cur_wall()
-        if not p:
-            return app.toast('当前没有选中的静态壁纸')
+        if not p and not state['we']:
+            return app.toast('当前没有选中的壁纸')
         app.toast('正在提取壁纸主色…')
 
         def work():
-            hx = TE.extract_wallpaper_palette(p)
-            GLib.idle_add(app.toast, ('已从壁纸生成色盘 %s' % hx.upper()) if hx else '提取失败')
+            hx = TE.extract_wallpaper_palette(None if state['we'] else p)
+            GLib.idle_add(app.toast, ('已生成壁纸色盘 %s' % hx.upper()) if hx else '提取失败')
         threading.Thread(target=work, daemon=True).start()
 
     cards = Cards([(str(p), p.name, getter(str(p))) for p in files], 3, pick, lambda: state['cur'])
     slide_opts = [(0, '关闭'), (5, '每 5 分钟'), (10, '每 10 分钟'), (15, '每 15 分钟'), (30, '每 30 分钟'), (60, '每 1 小时'), (120, '每 2 小时')]
-    return Page('壁纸',
-        Section('当前壁纸', '动态壁纸在播放时看不到这张；可为每块屏幕单独设置壁纸'),
+    return Page('静态壁纸',
+        Group(Item('动态壁纸正在播放，静态壁纸当前被遮挡', '停止 Wallpaper Engine 后，下面选中的静态壁纸才会显示在桌面上', None,
+                   [('停止动态壁纸', stop_we, True), ('去动态壁纸', lambda: app.go('we'), False)])).when(lambda: state['we']),
+        Section('当前静态壁纸', '可为每块屏幕单独指定静态壁纸'),
         Group(Choice('应用到屏幕', '多显示器时可按屏幕分别指定静态壁纸', targets, lambda: state['target'], set_target, ''),
               Info(lambda: '当前：' + (state['cur'] or '未设置'), 44),
               Button('下一张', None, '切换', nav('next')),
@@ -248,7 +266,8 @@ def page_wallpaper(app):
               Choice('定时自动换壁纸', '从 ~/Pictures/wall 自动轮播', slide_opts, *C('wallpaper.slideshow_min', 0), 0),
               Seg('轮播顺序', None, [('random', '随机'), ('next', '按顺序')], *C('wallpaper.slideshow_order', 'random'), 'random').when(lambda: (B.ncfg_get('wallpaper.slideshow_min', 0) or 0) > 0)),
         Section('图库', '~/Pictures/wall · %d 张' % len(files)),
-        Group(cards, card=False))
+        Group(cards, card=False),
+        on_sync=sync_we)
 
 
 def page_we(app):
@@ -315,39 +334,17 @@ def N(key):
 
 
 def page_glass(app):
-    apps = Group()
-
-    def app_row(a, name):
-        row = Step(name, a if a != name else None, 30, 100, lambda: B.niri_get('apps').get(a, 100), lambda v: B.niri_app_set(a, v), 100, step=5,
-                   fmt=lambda v: '%d%%' % v if v < 100 else '不透明')
-        return row
-
-    def change(a, value):
-        ok = B.niri_app_set(a, value)
-        GLib.idle_add(fill)
-        GLib.idle_add(app.toast, ('已加上，拉一拉试试' if value is not None else '和其他窗口一样了') if ok else 'niri 不接受，已还原')
-
-    def fill():
-        have = B.niri_get('apps')
-        open_ = B.windows_open()
-        names = dict(open_)
-        apps.rows = [app_row(a, names.get(a, a)) for a in have] + [
-            Choice('加一个应用', '列出现在开着的；看视频、修图的适合设成不透明', lambda: [(a, n) for a, n in B.windows_open() if a not in B.niri_get('apps')],
-                   lambda: None, lambda a: change(a, 100), None, '选择')] + (
-            [Choice('拿掉一个', '不再单独设，和其他窗口一样', [(a, names.get(a, a)) for a in have], lambda: None, lambda a: change(a, None), None, '选择')] if have else [])
-        app.request_draw()
-        return False
-    fill()
     frosted = lambda: B.niri_get('frost') != 'none'
     return Page('透明与模糊',
         Group(WinMap(), card=False),
-        Section('窗口有多透', '100% 是不透明；全屏时永远不透明'),
+        Section('全局窗口透明度', '100% 是不透明；全屏时永远不透明'),
         Group(Step('正在用的窗口', None, 30, 100, *N('active'), 100, step=1, suffix='%'),
               Step('其他窗口', '没在用的淡一点，一眼看出焦点在哪', 30, 100, *N('inactive'), 100, step=1, suffix='%'),
               Switch('浮动窗口单独设', None, lambda: B.niri_get('float') > 0, lambda on: B.niri_set('float', 95 if on else 0), False),
               Step('浮动窗口', None, 30, 100, lambda: B.niri_get('float') or 95, lambda v: B.niri_set('float', v), 95, step=1, suffix='%').when(lambda: B.niri_get('float') > 0)),
-        Section('单独设的应用', '这里的优先，不管窗口在不在用'),
-        apps,
+        Section('按应用单独设置', '单应用透明度、浮动、模糊与圆角已统一收口到「窗口规则」，避免规则冲突'),
+        Group(Item('管理单应用规则', '当前已配置 %d 个应用规则；可给视频/修图软件单独设成不透明或禁模糊' % len(B.niri_rules()), None,
+                   [('去窗口规则', lambda: app.go('rules'), True)], on_click=lambda: app.go('rules'))),
         Section('透出来的地方', '窗口本身不透明时看不出区别'),
         Group(Seg('后面的画面', '照原来：各应用按 niri 配置里写的来', [('keep', '照原来'), ('all', '都磨砂'), ('none', '都清楚')], *N('frost'), 'keep'),
               Step('磨砂有多柔', '越高越柔，越耗显卡', 1, 8, *N('passes'), 4).when(frosted),
@@ -471,17 +468,24 @@ def page_bar(app):
         if v != 'glass':
             B.ncfg_set(b + 'ground', 0.0 if v == 'none' else 1.0)
         return B.ncfg_set(b + 'base', 'glass' if v == 'glass' else 'strip')
+    def edge_pad():
+        v = B.ncfg_get(b + 'edge_padding', -1)
+        if isinstance(v, (int, float)) and v >= 0:
+            return int(v)
+        f = B.ncfg_get(b + 'face', 'capsules')
+        return {'fused': 27, 'words': 22, 'stickers': 16}.get(f, 20)
     fused, drawn, capsules = face('fused'), face('fused', 'words', 'stickers'), face('capsules')
     smoky = lambda: face('words')() and ground() == 'glass'
-    return Page('样子和大小',
-        Section('样子', '下面只列出选中的这一种能调的'),
+    return Page('样式与尺寸',
+        Section('样子', '下面只列出当前选中样式实际生效的调节项'),
         Group(BarCards(FACES, *C(b + 'face', 'capsules'), 'capsules'), card=False),
-        Section('大小').when(drawn),
-        Group(Step('大小', '字、图标和玻璃一起缩放', 65, 130, *C(b + 'size', 100), 100, step=5, suffix='%'),
-              Step('上下留白', '栏和屏幕边、和窗口之间各空多少；调小就少占地方', 0, 12, air, lambda v: B.ncfg_set(b + 'air', v), 4, suffix=' px')).when(drawn),
+        Section('尺寸与留白').when(drawn),
+        Group(Step('整体缩放', '字、图标和玻璃一起缩放', 65, 130, *C(b + 'size', 100), 100, step=5, suffix='%'),
+              Step('上下留白', '栏与屏幕顶边、与窗口之间的距离', 0, 12, air, lambda v: B.ncfg_set(b + 'air', v), 4, suffix=' px'),
+              Step('左右边距', '栏最左/最右与屏幕边缘的间距', 0, 64, edge_pad, lambda v: B.ncfg_set(b + 'edge_padding', int(v)), 27, step=2, suffix=' px')).when(drawn),
         Section('玻璃').when(fused),
         Group(Seg('颜色', None, [('light', '浅'), ('dark', '深'), ('auto', '跟随系统')], *C(b + 'tone', 'light'), 'light').when(styled('liquid')),
-              Info('颜色现在跟着“外观 → 整体风格”。想要透明的玻璃，先在那里换成“通透液态”。', 50).when(styled('black', 'material')),
+              Info('颜色现在跟着“外观与主题 → 整体风格 / 主题与色盘”。想要透明玻璃可去整体风格切换到“通透液态”。', 50).when(styled('black', 'material')),
               Step('圆角', '0 是方的', 0, 17, *C(b + 'round', 17), 17, suffix=' px'),
               Step('两头的余地', '内容离玻璃边多远', 40, 200, *C(b + 'room', 100), 100, step=10, suffix='%'),
               Step('各部分隔多开', None, 6, 48, *C(b + 'apart', 20), 20, step=2, suffix=' px')).when(fused),
@@ -489,7 +493,8 @@ def page_bar(app):
         Group(Choice('字体', None, fonts, *C(b + 'font', ''), ''),
               Seg('粗细', None, [(True, '粗'), (False, '细')], *C(b + 'heavy', True), True)).when(fused),
         Section('胶囊').when(capsules),
-        Group(Switch('胶囊底', '每个组件带一个圆角底', *C(b + 'capsule', True), True),
+        Group(Step('栏高 (thickness)', '默认 34 px', 24, 56, *C(b + 'thickness', 34), 34, step=2, suffix=' px'),
+              Switch('胶囊底', '每个组件带一个圆角底', *C(b + 'capsule', True), True),
               Step('胶囊底不透明度', None, 0, 100, *percent(b + 'capsule_opacity', .5), 50, step=5, suffix='%'),
               Step('胶囊圆角', None, 0, 20, *C(b + 'radius', 15), 15, suffix=' px'),
               Step('组件间距', None, 0, 30, *C(b + 'spacing', 6), 6, suffix=' px'),
@@ -501,14 +506,12 @@ def page_bar(app):
         Section('底').when(face('words')),
         Group(Seg('字写在什么上', '玻璃：浮着的圆角长条，透出后面的壁纸', [('glass', '玻璃'), ('strip', '深色条'), ('none', '没有')], ground, set_ground, 'glass'),
               Step('玻璃有多暗', '壁纸很亮、字看不清时调高', 0, 90, *percent(b + 'smoke', .3), 30, step=5, suffix='%').when(smoky)).when(face('words')),
-        Section('几何与层级', '高阶布局微调；立即生效'),
-        Group(Step('栏高 (thickness)', '默认 34 px', 24, 56, *C(b + 'thickness', 34), 34, step=2, suffix=' px'),
-              Step('左右边距 (padding)', '组件与屏幕边缘的距离', 0, 64, *C(b + 'padding', 14), 14, step=2, suffix=' px'),
-              Seg('显示层级', 'overlay 会覆盖在普通浮层上方，bottom 贴近壁纸', [('top', '正常 (Top)'), ('overlay', '置顶 (Overlay)'), ('bottom', '底层 (Bottom)')], *C(b + 'layer', 'top'), 'top'),
+        Section('层级与独占空间', '对所有样式生效'),
+        Group(Seg('显示层级', 'overlay 盖在浮层上，bottom 贴近壁纸', [('top', '正常 (Top)'), ('overlay', '置顶 (Overlay)'), ('bottom', '底层 (Bottom)')], *C(b + 'layer', 'top'), 'top'),
               Switch('独占留白 (reserve_space)', '关闭后窗口可以延伸到顶栏下方', *C(b + 'reserve_space', True), True)),
-        Section('空白处'),
+        Section('空白处滚轮'),
         Group(Choice('在空白处滚滚轮', '各部分上面的滚轮在“各个部分”里单独设', WHEEL, *C(b + 'wheel', ''), ''),
-              Text('自定义向上滚命令', '仅「空白处滚轮 = 左右切窗口」时生效；留空使用默认切列',
+              Text('自定义向上滚命令', '留空使用默认向左切列',
                    lambda: B.ncfg_get(b + 'scroll_up', '') if isinstance(B.ncfg_get(b + 'scroll_up', ''), str) else '',
                    lambda v: B.ncfg_set(b + 'scroll_up', v.strip() if v.strip() else ['niri', 'msg', 'action', 'focus-column-left']),
                    '默认：向左切列').when(lambda: not B.ncfg_get(b + 'wheel', '')),
@@ -599,7 +602,7 @@ def part_items(app, name, page):
     if name == 'clock':
         show = [Switch('显示秒', None, *o('seconds', False), False), Switch('12 小时制', None, *o('twelve', False), False),
                 Seg('旁边写日期', None, [('', '不写'), ('day', '日期'), ('week', '星期'), ('both', '都写')], *o('date', ''), ''),
-                Switch('旁边写天气', '城市在“系统 → 日期、语言与城市”里设', *o('weather', False), False),
+                Switch('旁边写天气', '城市与经纬度在“系统与方案 → 日期、语言与天气”里设', *o('weather', False), False),
                 Switch('显示运行中的计时器 / 番茄钟 / 秒表', '运行中自动在时间旁边显示进度环与倒计时', *o('show_timer', True), True),
                 Text('自定义时间格式 (strftime)', '留空按上方开关；如 %H:%M · %a', *o('format', ''), '留空使用默认')]
         isle = page_clock(app)
@@ -834,35 +837,29 @@ def page_dock(app):
         app.request_draw()
 
     rebuild()
-    return Page('程序坞与弹窗',
-        Section('程序坞', '屏幕下沿的程序图标；右键图标也可以固定、移走或关闭窗口'),
+    dock_on = lambda: bool(B.ncfg_get('dock.enabled', False))
+    osd_on = lambda: bool(B.ncfg_get('osd.enabled', True))
+    return Page('程序坞与 OSD',
+        Section('程序坞', '屏幕下沿的程序图标；开启后可展开外观、动画与固定应用管理'),
         Group(Switch('打开程序坞', None, *C('dock.enabled', False), False),
-              Seg('什么时候出现', None, [('auto', '鼠标碰到下沿'), ('always', '一直在')], *C('dock.mode', 'auto'), 'auto'),
-              Switch('空工作区自动显示', '自动隐藏模式下，当前工作区没有窗口时自动浮出', *C('dock.show_empty', True), True),
-              Step('图标大小', None, 28, 80, *C('dock.size', 46), 46, step=2, suffix=' px'),
-              Step('图标间距', None, 4, 28, *C('dock.gap', 10), 10, step=2, suffix=' px'),
-              Step('悬停放大强度', '0% 为不放大', 0, 80, *C('dock.grow', 42), 42, step=6, suffix='%'),
-              Step('移开后隐藏延迟', '防止鼠标刚离开就立刻收起', 10, 200, *C('dock.hide_delay', 45), 45, step=5, fmt=lambda v: '%.2f 秒' % (v / 100))),
-        Section('固定应用管理', '按顺序排列在程序坞左侧'),
-        pinned_g,
+              Seg('什么时候出现', None, [('auto', '鼠标碰到下沿'), ('always', '一直在')], *C('dock.mode', 'auto'), 'auto').when(dock_on),
+              Switch('空工作区自动显示', '自动隐藏模式下，当前工作区没有窗口时自动浮出', *C('dock.show_empty', True), True).when(lambda: dock_on() and B.ncfg_get('dock.mode', 'auto') == 'auto'),
+              Step('图标大小', None, 28, 80, *C('dock.size', 46), 46, step=2, suffix=' px').when(dock_on),
+              Step('图标间距', None, 4, 28, *C('dock.gap', 10), 10, step=2, suffix=' px').when(dock_on),
+              Step('悬停放大强度', '0% 为不放大', 0, 80, *C('dock.grow', 42), 42, step=6, suffix='%').when(dock_on),
+              Step('移开后隐藏延迟', '防止鼠标刚离开就立刻收起', 10, 200, *C('dock.hide_delay', 45), 45, step=5, fmt=lambda v: '%.2f 秒' % (v / 100)).when(lambda: dock_on() and B.ncfg_get('dock.mode', 'auto') == 'auto')),
+        Section('固定应用管理', '按顺序排列在程序坞左侧').when(dock_on),
+        pinned_g.when(dock_on),
         Section('音量和亮度弹窗 (OSD)', '按快捷键调节音量或亮度时弹出'),
-        Group(Switch('弹窗', None, *C('osd.enabled', True), True),
-              Seg('位置', None, [('bottom', '下面'), ('top', '上面')], *C('osd.position', 'bottom'), 'bottom'),
+        Group(Switch('开启 OSD 弹窗', None, *C('osd.enabled', True), True),
+              Seg('位置', None, [('bottom', '下面'), ('top', '上面')], *C('osd.position', 'bottom'), 'bottom').when(osd_on),
               Step('显示时长', None, 5, 50, lambda: round(float(B.ncfg_get('osd.seconds', 1.4)) * 10),
-                   lambda v: B.ncfg_set('osd.seconds', round(v / 10.0, 1)), 14, step=2, fmt=lambda v: '%.1f 秒' % (v / 10)),
-              Step('弹窗宽度', None, 180, 380, *C('osd.width', 250), 250, step=10, suffix=' px')))
+                   lambda v: B.ncfg_set('osd.seconds', round(v / 10.0, 1)), 14, step=2, fmt=lambda v: '%.1f 秒' % (v / 10)).when(osd_on),
+              Step('弹窗宽度', None, 180, 380, *C('osd.width', 250), 250, step=10, suffix=' px').when(osd_on)),
+        on_sync=rebuild)
 
 
-def page_shot(app):
-    return Page('截图与录屏',
-        Section('截图翻译', '截图工具条上的“翻译”；文字在本机识别，点了翻译才会发出去'),
-        Group(Seg('译成', '自动：中文译成英文，其他语言译成中文', [('auto', '自动'), ('zh', '中文'), ('en', '英文')], *C('snap.to', 'auto'), 'auto')),
-        Section('录屏', '截图工具条上的圆点录一块，archipel record 录整个屏幕；存在 视频/录屏'),
-        Group(Seg('每秒画面', None, [(30, '30'), (60, '60')], *C('record.fps', 60), 60),
-              Switch('录下电脑的声音', '不录麦克风', *C('record.sound', True), True)))
-
-
-def page_ai(app):
+def page_tools(app):
     key = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'archipel/translate-key'
 
     def save_key(v):
@@ -882,17 +879,21 @@ def page_ai(app):
         key.unlink(missing_ok=True)
         return '密钥已删除'
     keyed = lambda: B.ncfg_get('ai.source', 'service') == 'service'
-    return Page('AI',
-        Section('用谁', '截图翻译和“一句话”共用'),
-        Group(Seg('用哪一个', '本机的 Claude 用它自己登录的账号和额度，不用密钥', [('claude', '本机的 Claude'), ('service', '接口和密钥')], *C('ai.source', 'service'), 'service'),
-              Seg('Claude 的型号', None, [('haiku', 'Haiku，快'), ('sonnet', 'Sonnet，更细')], *C('ai.claude', 'haiku'), 'haiku').when(lambda: not keyed())),
+    return Page('截图、录屏与 AI',
+        Section('截图与录屏', '截图翻译在本机识别文字；录屏保存在 ~/Videos/录屏'),
+        Group(Seg('截图翻译目标语言', '自动：中文译成英文，其他语言译成中文', [('auto', '自动'), ('zh', '中文'), ('en', '英文')], *C('snap.to', 'auto'), 'auto'),
+              Seg('录屏帧率', None, [(30, '30 fps'), (60, '60 fps')], *C('record.fps', 60), 60),
+              Switch('录下电脑声音', '不录麦克风', *C('record.sound', True), True)),
+        Section('AI 引擎', '截图翻译与「一句话」(Mod+/) 共用'),
+        Group(Seg('AI 来源', '本机 Claude 使用本地账号额度，无需密钥', [('claude', '本机的 Claude'), ('service', '接口和密钥')], *C('ai.source', 'service'), 'service'),
+              Seg('Claude 型号', None, [('haiku', 'Haiku，快'), ('sonnet', 'Sonnet，更细')], *C('ai.claude', 'haiku'), 'haiku').when(lambda: not keyed())),
         Group(Info(lambda: '密钥：已填写' if key.exists() else '密钥：还没有填', 40),
-              Text('密钥', 'platform.deepseek.com 申请，只存本机', lambda: '', save_key, '粘贴后按回车', secret=True),
-              Text('接口地址', '兼容 OpenAI 格式的其他服务也可以', *C('snap.url', 'https://api.deepseek.com'), 'https://…'),
+              Text('密钥', '兼容 OpenAI 接口的密钥，只存本机 (权限 600)', lambda: '', save_key, '粘贴后按回车或失焦保存', secret=True),
+              Text('接口地址', None, *C('snap.url', 'https://api.deepseek.com'), 'https://…'),
               Text('模型', None, *C('snap.model', 'deepseek-flash'), 'deepseek-flash'),
               Button('删除密钥', None, '删除', drop_key)).when(keyed),
-        Section('一句话', 'Mod+/ 打开；自己听得懂的马上做，不联网'),
-        Group(Switch('听不懂的问 AI', '会发出：这句和前几句话、时间、音量亮度这些开关状态；不发通知、日程和文件', *C('say.ai', True), True)))
+        Section('一句话 (Mod+/)', '能本机听懂的指令直接执行，不联网'),
+        Group(Switch('听不懂时交给 AI', '仅发送当前句、上下文与音量/亮度等开关状态，不发通知和文件', *C('say.ai', True), True)))
 
 
 def page_media(app):
@@ -916,48 +917,48 @@ ACCENTS = [('auto', None), ('#3584E4', (.21, .52, .89)), ('#8B5CF6', (.55, .36, 
 
 
 def page_style(app):
+    def get_accent():
+        v = TE.custom_color_get('accent', '')
+        if v:
+            return v.upper()
+        st_a = B.json_get(STYLE_FILE, 'accent', 'auto')
+        return st_a.upper() if isinstance(st_a, str) and st_a.startswith('#') else 'auto'
+
     def set_accent(v):
-        ok = B.json_set(STYLE_FILE, 'accent', v)
+        ok = TE.custom_color_set('accent', '' if v == 'auto' else v)
         app.request_draw()
         return ok
+
     def set_style(v):
         ok = B.json_set(STYLE_FILE, 'style', v)
-        # the bar's own capsules follow: see-through with the clear style, solid with the others
         B.ncfg_set('bar.default.capsule_opacity', .5 if v == 'liquid' else 1.0)
         return ok
+
     def set_window(v):
         ok = B.ncfg_set('settings.window', v)
         if ok:
-            GLib.timeout_add(450, app.reopen)           # after the switch has been seen to move
+            GLib.timeout_add(450, app.reopen)
         return ok
+
     return Page('整体风格',
-        Section('桌面的样子', '两种都一直在，随时可以换；快捷键不变'),
-        Group(Seg('布局', '画框：没有顶栏，一圈光贴着屏幕边，音量、音乐、程序、通知都从边上鼓出来', [('bar', '顶栏'), ('frame', '画框')],
+        Section('桌面的样子', '顶栏与画框随时切换，快捷键保持不变'),
+        Group(Seg('布局', '画框：隐藏顶栏，屏幕边缘亮起一圈细光，各组件从边缘弹出', [('bar', '顶栏'), ('frame', '画框')],
                   lambda: 'frame' if B.ncfg_get('frame.enabled', False) else 'bar', lambda v: B.ncfg_set('frame.enabled', v == 'frame'), 'bar')),
-        Section('整体风格', '所有的岛和面板一起切换，约 1 秒内生效'),
+        Section('材质风格', '所有的岛和面板一起切换，约 1 秒内生效'),
         Group(StyleCards([('black', '黑色岛', '纯黑底，干净利落，任何壁纸上都清楚'),
                           ('liquid', '通透液态', '背景清楚透出，边缘像厚玻璃一样折射；按钮是实心的'),
                           ('material', 'Material', '谷歌的风格：整套颜色从强调色里生成，底色实心，按钮带色调')],
                          lambda: B.json_get(STYLE_FILE, 'style', 'black'), set_style, 'black'), card=False),
-        Group(Seg('深浅', None, [('auto', '跟随系统'), ('light', '浅色'), ('dark', '深色')], lambda: B.json_get(STYLE_FILE, 'mode', 'auto'),
-                  lambda v: B.json_set(STYLE_FILE, 'mode', v), 'auto').when(styled('material')),
-              Step('折射强度', '通透液态的边缘把画面弯进来多少；太大时边上会出现倒影', 0, 250, lambda: B.json_get(STYLE_FILE, 'bend', 100),
+        Group(Step('折射强度', '通透液态的边缘把画面弯进来多少；太大时边上会出现倒影', 0, 250, lambda: B.json_get(STYLE_FILE, 'bend', 100),
                    lambda v: B.json_set(STYLE_FILE, 'bend', v), 100, step=10, suffix='%').when(styled('liquid')),
-              Seg('明暗', None, [('dark', '深色'), ('light', '浅色')], *C('theme.shell_mode', 'dark'), 'dark').when(styled('black', 'liquid')),
-              Switch('深色时使用纯黑', None, *C('theme.pure_black_dark', True), True).when(styled('black', 'liquid'))),
-        Section('强调色与色盘', '开关、选中项、进度条的颜色；选了 Material 时，所有颜色都由它生成'),
-        Group(Swatches('快捷强调色', '第一个是跟随主题色盘', ACCENTS, lambda: B.json_get(STYLE_FILE, 'accent', 'auto'), set_accent, 'auto'),
-              ColorPick('自定义强调色 HEX', '输入任意 #RRGGBB 或点吸管从屏幕取色',
-                        lambda: '' if B.json_get(STYLE_FILE, 'accent', 'auto') == 'auto' else B.json_get(STYLE_FILE, 'accent', ''),
-                        lambda v: set_accent(v or 'auto'),
-                        preview=lambda: TE.effective_color('accent'),
-                        reset=lambda: set_accent('auto'),
-                        pick=TE.pick_screen_color),
-              Item('主题色盘与系统深浅色', '10 套 Noctalia/DMS 预设色盘、壁纸取色、GTK/Qt 深浅色同步与自定义各通道 HEX', None,
+              Switch('深色时使用纯黑 (OLED)', '关掉则显示当前色盘的深灰/彩色底面', *C('theme.pure_black_dark', True), True).when(styled('black', 'liquid'))),
+        Section('快捷强调色', '与「主题与色盘」共享同一套强调色，不再冲突覆盖'),
+        Group(Swatches('强调色', '第一个是跟随当前色盘', ACCENTS, get_accent, set_accent, 'auto'),
+              Item('深浅模式、色盘库、壁纸取色与完整 HEX 色板', '统一在「外观与主题 → 主题与色盘」中配置', None,
                    [('去配置', lambda: app.go('theme'), True)], on_click=lambda: app.go('theme'))),
-        Section('桌面设置本身', '切换后会自己重新打开，停在这一页'),
-        Group(Switch('作为普通窗口打开', '像其他软件一样进工作区，可以平铺和改大小；底色实心，跟随系统的深浅色', lambda: B.ncfg_get('settings.window', False), set_window, False)),
-        Group(Info('“通透液态”背后的画面是实时的，所以录屏、共享屏幕和其他截图软件里看不到岛，archipel 的截图和 Print 能拍到。它的颜色会随背景深浅自动调整，保证文字清楚。', 62), card=False))
+        Section('桌面设置窗口', '切换后会自动重新打开并停在这一页'),
+        Group(Switch('作为普通窗口打开', '像其他软件一样进工作区，可平铺和调整大小；跟随系统深浅色', lambda: B.ncfg_get('settings.window', False), set_window, False)),
+        Group(Info('“通透液态”背后的画面是实时的，录屏与共享屏幕中看不到岛，archipel 自带截图可以拍到。', 52), card=False))
 
 
 TRAY = Path.home() / '.local/state/tray-island'
@@ -1042,88 +1043,17 @@ def page_grok(app):
               Switch('启动时自动连接本机桥接', '发消息需要它', lambda: get('autostart_bridge', True), lambda v: set_('autostart_bridge', v), True)))
 
 
-def page_diag(app):
-    rows = {}
-
-    def restart(row):
-        row.busy = True
-        row.state, row.detail = 'checking', '正在重启…'
-        app.request_draw()
-
-        def work():
-            B.restart_component(row.comp['id'])
-            import time as _t
-            _t.sleep(4)
-            row.busy = False
-            refresh()
-            GLib.idle_add(app.toast, '%s 已重启' % row.comp['name'])
-        threading.Thread(target=work, daemon=True).start()
-
-    def refresh():
-        h = B.health()
-        for cid, row in rows.items():
-            if not row.busy:
-                row.state, row.detail = h.get(cid, ('warn', '未知'))
-        app.request_draw()
-
-    for c in B.COMPONENTS:
-        rows[c['id']] = Health(c, restart)
-
-    def loop():
-        import time as _t
-        while True:
-            try:
-                if app.flat[app.cur][0] == 'diag' and not app.closing:
-                    refresh()
-            except Exception:
-                pass
-            _t.sleep(2)
-    threading.Thread(target=loop, daemon=True).start()
-    threading.Thread(target=refresh, daemon=True).start()
-    WD = Path.home() / '.local/state/archipel-watchdog'
-
-    def watchdog_text():
-        import json
-        import time as _t
-        try:
-            st = json.loads((WD / 'status.json').read_text())
-        except (OSError, ValueError):
-            return '自动恢复没有运行（archipel-watchdog 服务未启动）。'
-        if _t.time() - st.get('t', 0) > 30:
-            return '自动恢复好像停了：最近 30 秒没有检查。'
-        try:
-            lines = [l for l in (WD / 'log.txt').read_text().splitlines() if ' restarting ' in l or 'recycling' in l]
-        except OSError:
-            lines = []
-        today = _t.strftime('%Y-%m-%d')
-        n = sum(1 for l in lines if l.startswith(today))
-        last = ''
-        if lines:
-            l = lines[-1]
-            who = l.split(' restarting ')[1].split(':')[0] if ' restarting ' in l else 'notifd'
-            name = next((c['name'] for c in B.COMPONENTS if c['id'] == who), who)
-            last = '；最近一次：%s %s' % (l[5:16], name)
-        return '自动恢复已开启：组件出问题 10 秒内自动重启并发通知。今天自动重启 %d 次%s。' % (n, last)
-    return Page('运行状态',
-        Section('栏上的组件', '每 2 秒检查一次；红色的点一下「重启」就能恢复'),
-        Group(Info(watchdog_text, 50)),
-        Group(*rows.values()),
-        Group(Info('重启一个组件只需要几秒；重启顶栏时整条栏会闪一下，岛和胶囊的程序不受影响。', 50), card=False))
-
-
 CATEGORIES = [
     ('home', '首页', 'home', [('home', '首页', SP.page_home)]),
-    ('look', '外观与主题', 'palette', [('style', '整体风格', page_style), ('theme', '主题色盘', CP.page_theme), ('wallpaper', '壁纸', page_wallpaper), ('we', '动态壁纸', page_we)]),
-    ('bar', '顶栏', 'bar', [('parts', '各个部分', Parts), ('bar', '样子和大小', page_bar), ('monitors', '多屏与服务', CP.page_monitors), ('custom', '自己做一个', page_custom)]),
-    ('win', '窗口', 'window', [('glass', '透明与模糊', page_glass), ('niri', '边框与间距', page_niri), ('rules', '窗口规则', CP.page_rules), ('columns', '排列与鼠标', page_columns), ('motion', '动画与手感', page_motion)]),
-    ('tools', '岛与工具', 'grid', [('noti', '通知', page_notifications), ('dock', '程序坞与 OSD', page_dock), ('launcher', '启动器', page_launcher), ('lock', '锁屏', CP.page_lock), ('shot', '截图与录屏', page_shot), ('ai', 'AI', page_ai)]),
-    ('keys', '快捷键', 'shortcut', [('shortcuts', '快捷键', CP.page_shortcuts)]),
+    ('look', '外观与主题', 'palette', [('theme', '主题与色盘', CP.page_theme), ('style', '整体风格', page_style), ('wallpaper', '静态壁纸', page_wallpaper), ('we', '动态壁纸', page_we)]),
+    ('bar', '顶栏', 'bar', [('parts', '各个部分', Parts), ('bar', '样式与尺寸', page_bar), ('monitors', '多屏布局', CP.page_monitors), ('custom', '自定义组件', page_custom)]),
+    ('win', '窗口与工作区', 'window', [('glass', '透明与模糊', page_glass), ('niri', '边框与间距', page_niri), ('rules', '窗口规则', CP.page_rules), ('columns', '排列与鼠标', page_columns), ('motion', '动画与手感', page_motion)]),
+    ('desktop', '桌面组件', 'grid', [('noti', '通知', page_notifications), ('dock', '程序坞与 OSD', page_dock), ('launcher', '启动器', page_launcher), ('lock', '锁屏', CP.page_lock), ('tools', '截图、录屏与 AI', page_tools)]),
     ('net', '网络与蓝牙', 'wifi', [('wifi', 'Wi‑Fi 与网络', SP.page_wifi), ('bt', '蓝牙', SP.page_bt)]),
     ('av', '声音与显示', 'speaker', [('sound', '声音', SP.page_sound), ('display', '显示与夜间模式', SP.page_display)]),
-    ('dev', '输入与电源', 'keyboard', [('input', '键盘与触控板', SP.page_input), ('power', '电源与电池', SP.page_power)]),
-    ('profiles', '配置方案', 'layers', [('presets', '方案与备份', CP.page_presets)]),
-    ('sys', '系统', 'apps', [('defaults', '默认应用', SP.page_defaults), ('startup', '开机启动', SP.page_startup),
-                             ('datetime', '日期、语言与城市', SP.page_datetime), ('diag', '运行状态', page_diag), ('more', '关于与更多', SP.page_more)]),
+    ('dev', '输入与电源', 'keyboard', [('input', '键盘与触控板', SP.page_input), ('shortcuts', '快捷键', CP.page_shortcuts), ('power', '电源与电池', SP.page_power)]),
+    ('sys', '系统与方案', 'layers', [('presets', '方案与备份', CP.page_presets), ('services', '服务与状态', CP.page_services), ('datetime', '日期、语言与天气', SP.page_datetime),
+                                    ('defaults', '默认应用', SP.page_defaults), ('startup', '开机启动', SP.page_startup), ('more', '关于与更多', SP.page_more)]),
 ]
 # names that pages had in former times, and the parts of the bar: `archipel settings clock` opens the page of the parts with the clock
 ALIASES = {
@@ -1136,11 +1066,13 @@ ALIASES = {
     'status': ('parts', 'status', '状态图标'),
     'battery': ('parts', 'battery', '栏上的电量'),
     'grok': ('parts', 'grok', 'Grok Bot'),
-    'extras': ('ai', ''),
+    'extras': ('tools', ''),
+    'shot': ('tools', ''),
+    'ai': ('tools', ''),
+    'diag': ('services', ''),
     'palette': ('theme', ''),
     'colors': ('theme', ''),
     'lockscreen': ('lock', ''),
     'keybinds': ('shortcuts', ''),
     'profiles': ('presets', ''),
-    'services': ('monitors', ''),
 }

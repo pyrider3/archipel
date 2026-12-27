@@ -91,7 +91,8 @@ def container(rgb, dark):
     return tone(h, c, 30 if dark else 90), tone(h, c, 90 if dark else 20), tone(h, min(hue(rgb)[1], .15), 80 if dark else 40)
 
 
-_seen = dict(at=-9.0, d={}, gio=None, dark=False)
+_seen = dict(at=-9.0, d={}, gio=None, dark=False, col_accent=None)
+SETTINGS_FILE = Path.home() / '.config/archipel/settings.json'
 
 
 def look():
@@ -104,9 +105,15 @@ def look():
             _seen['d'] = d if isinstance(d, dict) else {}
         except (OSError, ValueError):
             pass
+        try:
+            col = json.loads(SETTINGS_FILE.read_text()).get('colors')
+            a = col.get('accent') if isinstance(col, dict) else None
+            _seen['col_accent'] = a if isinstance(a, str) and a.startswith('#') and len(a) == 7 else None
+        except (OSError, ValueError, AttributeError):
+            _seen['col_accent'] = None
         mode = _seen['d'].get('mode')
         _seen['dark'] = mode == 'dark' if mode in ('dark', 'light') else _system_dark()
-    own = _seen['d'].get('accent')
+    own = _seen['col_accent'] or _seen['d'].get('accent')
     return _seen['d'].get('style') == 'material', _seen['dark'], own if isinstance(own, str) and own.startswith('#') and len(own) == 7 else None
 
 

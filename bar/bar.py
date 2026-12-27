@@ -799,13 +799,18 @@ class Host:
             LS.set_exclusive_zone(window, zone)
 
     def start_services(self):
+        self.sync_services()
+
+    def sync_services(self):
+        """Hot-start any newly enabled background service (disabled ones get alone=False on tick)."""
+        if WINDOWED:
+            return
         for name in SERVICES:
-            if not self.settings.service_enabled(name):
-                continue
-            try:
-                self.services[name] = importlib.import_module('services.' + name).Service(self)
-            except Exception:
-                report('service ' + name)
+            if name not in self.services and self.settings.service_enabled(name):
+                try:
+                    self.services[name] = importlib.import_module('services.' + name).Service(self)
+                except Exception:
+                    report('service ' + name)
 
     def set_other_shell(self, running):
         self.known = True
@@ -901,6 +906,7 @@ class Host:
         if self.told is not None:
             self.told.on = self.settings.bar['face'] != 'capsules'
         self.sync_monitors()
+        self.sync_services()
         self.captures()
         for _window, bar in self.bars.values():
             if not WINDOWED and bool(bar.reveal.t) != self.wanted():     # the frame has taken over, or given back

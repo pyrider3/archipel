@@ -30,7 +30,7 @@ def tone(choice):
     return style if style in ('black', 'material') else choice
 
 
-BAR = dict(thickness=34, padding=14, spacing=6, capsule=True, capsule_padding=6.0, capsule_thickness=.76,
+BAR = dict(thickness=34, padding=14, edge_padding=-1, spacing=6, capsule=True, capsule_padding=6.0, capsule_thickness=.76,
            capsule_opacity=.5, radius=15, face='capsules', base='glass', smoke=.3, ground=1.0, ghost=True, lights=False, tone='light', middle='icons', opens='touch', wheel='', font='', heavy=True, round=17, room=100, apart=20, size=100, air=-1, background_opacity=0.0, reserve_space=True, layer='top',
            scroll_up=['niri', 'msg', 'action', 'focus-column-left'],
            scroll_down=['niri', 'msg', 'action', 'focus-column-right'])
@@ -140,6 +140,9 @@ class Settings:
             self.bar.update({k: v for k, v in WORDS.items() if k in BAR}, background_opacity=own.get('ground', self.bar['ground']))
             if own.get('base', self.bar['base']) == 'glass':
                 self.bar.update(padding=28, background_opacity=0.0)
+        ep = self.bar.get('edge_padding', -1)
+        if face in ('stickers', 'fused', 'words') and isinstance(ep, (int, float)) and ep >= 0:
+            self.bar['padding'] = max(0, min(64, int(ep)))
         self.bar.update(own)
         self.drawn, thick = face in ('words', 'stickers', 'fused'), float(self.bar['thickness'])
         self.zoom = max(60.0, min(140.0, float(self.bar['size']))) / 100 if self.drawn else 1.0

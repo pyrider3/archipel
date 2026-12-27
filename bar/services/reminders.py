@@ -17,6 +17,8 @@ class Service:
         self.stamp, self.rows = None, []
 
     def tick(self, now, alone):
+        if not alone:
+            return
         try:
             stamp = FILE.stat().st_mtime_ns
         except OSError:

@@ -563,7 +563,9 @@ class App:
         entry.connect('changed', self._entry_changed)
         overlay.add_overlay(entry)
         self.entry, self.entry_row = entry, None
+        self.capture_row = None
         self.ui.edit_cb = self.open_entry
+        self.ui.capture_cb = self.start_capture
         win.set_child(overlay)
         css = Gtk.CssProvider()
         css.load_from_string('window.ds-win { background: transparent; } window.ds-catcher { background: rgba(0,0,0,0.01); } entry.ds-entry { background: rgba(255,255,255,0.12); color: #fff; border: none; border-radius: 12px; padding: 0 12px; font-size: 14px; min-height: 0; box-shadow: none; outline: none; }')
@@ -899,10 +901,15 @@ class App:
 
     def _on_press(self, g, n, x, y):
         px, py = x - PAD_WIN, y - PAD_WIN
+        was_cap = self.capture_row
+        if self.entry.get_visible() and self.entry_row not in (None, 'search'):
+            self.close_entry(commit=True)
         # outside the panel (inside the shadow margin): ignore
         for z in reversed(self.zones_side):
             key, zx, zy, zw, zh = z
             if zx <= px <= zx + zw and zy <= py <= zy + zh:
+                if was_cap is not None:
+                    self.start_capture(None)
                 if key == 'close':
                     self.close()
                 elif key == 'search':
@@ -923,16 +930,34 @@ class App:
         for row, kind, zx, zy, zw, zh in reversed(self.ui.zones):
             if zx <= px <= zx + zw and zy <= py <= zy + zh and self.vtop(self.shown()) <= py <= VIEW_BOT:
                 if kind == 'slide':
+                    if was_cap is not None:
+                        self.start_capture(None)
                     break           # sliders are driven by the drag gesture
+                if was_cap is not None and not (row is was_cap and kind == 'record'):
+                    self.start_capture(None)
                 self.ui.last_zone = (zx, zy, zw, zh)
                 row.click(self.ui, kind, px - zx, py - zy)
                 break
         else:
+            if was_cap is not None:
+                self.start_capture(None)
             if WINDOW and py < SEARCH_Y - 4:            # the bare strip at the top moves the window, like a title bar
                 self.win.get_surface().begin_move(g.get_device(), 1, x, y, g.get_current_event_time())
         self.start_frames()
 
+    def start_capture(self, row):
+        if self.capture_row is not None:
+            self.capture_row.recording = False
+        self.capture_row = row
+        if row is not None:
+            self.close_entry(commit=True)
+            row.recording = True
+        self.start_frames()
+
     def open_entry(self, row, rect):
+        self.start_capture(None)
+        if self.entry.get_visible() and self.entry_row not in (None, 'search', row):
+            self.close_entry(commit=True)
         zx, zy, zw, zh = rect
         self.entry_row = row
         self.entry.set_text(row.value)
@@ -944,12 +969,33 @@ class App:
         self.entry.set_visible(True)
         self.entry.grab_focus()
 
-    def close_entry(self):
+    def close_entry(self, commit=False):
+        row = self.entry_row
+        if commit and self.entry.get_visible() and row not in (None, 'search'):
+            self._commit_row(row, self.entry.get_text().strip())
         if self.entry.get_visible():
             self.entry.set_visible(False)
         self.entry_row = None
         if self.searching and not self.query:
             self.end_search()
+
+    def _commit_row(self, row, text):
+        if row is None:
+            return
+        if getattr(row, 'is_hex', False) and text:
+            import theme_engine as TE
+            hx = TE.normalize_hex(text)
+            if not hx:
+                self.toast('颜色格式不对，请输入类似 #3584e4 的 6 位色号')
+                return
+            text = hx
+        if text != row.value:
+            old = row.value
+            row.value = text
+            if getattr(row, 'instant', False):
+                row.set_(text)
+            else:
+                self.apply(row.title, row.set_, text, lambda: old, lambda v, r=row: setattr(r, 'value', v))
 
     # --------------------------------------------------------------- search
     def shown(self):
@@ -1062,29 +1108,20 @@ class App:
             return
         row = self.entry_row
         text = entry.get_text().strip()
-        self.close_entry()
-        if row is not None and getattr(row, 'is_hex', False):
-            import theme_engine as TE
-            if text:
-                hx = TE.normalize_hex(text)
-                if not hx:
-                    self.toast('颜色格式不对，请输入类似 #3584e4 的 6 位色号')
-                    self.start_frames()
-                    return
-                text = hx
-        if row is not None and text != row.value:
-            old = row.value
-            row.value = text
-            self.apply(row.title, row.set_, text, lambda: old, lambda v, r=row: setattr(r, 'value', v))
+        self.close_entry(commit=False)
+        self._commit_row(row, text)
         self.start_frames()
 
     def select(self, i):
         self.start_frames()
+        self.start_capture(None)
         if self.searching:
             self.end_search()
         else:
-            self.close_entry()
+            self.close_entry(commit=True)
         self.last_sub[self.cat_of[i]] = i
+        if i in range(len(self.flat)) and self.flat[i][0] in self.pages:
+            self.pages[self.flat[i][0]].sync()
         if i == self.cur:
             return
         if self.cat_of[i] != self.cat_of[self.cur]:
@@ -1200,21 +1237,55 @@ class App:
         if self.pointer is not None and self.pointer[0] - PAD_WIN < SIDE_W:
             return True
         if self.entry_row != 'search':
-            self.close_entry()
+            self.close_entry(commit=True)
         pg = self.page(self.shown())
         limit = max(0.0, pg.height() - (VIEW_BOT - self.vtop(self.shown())))
         pg.target = max(0.0, min(limit, pg.target + dy * 70))
         self.start_frames()
         return True
 
+    @staticmethod
+    def _niri_combo(keyval, state):
+        name = Gdk.keyval_name(keyval) or ''
+        if not name or name in ('Shift_L', 'Shift_R', 'Control_L', 'Control_R', 'Alt_L', 'Alt_R',
+                                'Super_L', 'Super_R', 'Meta_L', 'Meta_R', 'ISO_Level3_Shift', 'Caps_Lock', 'Num_Lock'):
+            return None
+        # Normalize shifted ASCII letters / common symbols back to XKB key names niri expects
+        if len(name) == 1 and name.islower():
+            name = name.upper()
+        parts = []
+        if state & Gdk.ModifierType.SUPER_MASK:
+            parts.append('Mod')
+        if state & Gdk.ModifierType.CONTROL_MASK:
+            parts.append('Ctrl')
+        if state & Gdk.ModifierType.ALT_MASK:
+            parts.append('Alt')
+        if state & Gdk.ModifierType.SHIFT_MASK:
+            parts.append('Shift')
+        parts.append(name)
+        return '+'.join(parts)
+
     def _on_key(self, ctl, keyval, keycode, state):
         name = Gdk.keyval_name(keyval)
+        if self.capture_row is not None:
+            if name == 'Escape':
+                self.start_capture(None)
+                return True
+            combo = self._niri_combo(keyval, state)
+            if combo:
+                row = self.capture_row
+                self.start_capture(None)
+                row.value = combo
+                row.set_(combo)
+                self.toast('已录制按键：%s' % combo)
+                self.start_frames()
+            return True
         if self.entry.get_visible():
             if name == 'Escape':
                 if self.entry_row == 'search':
                     self.end_search()
                 else:
-                    self.close_entry()
+                    self.close_entry(commit=False)
                 return True
             return False            # typing goes to the entry
         if name == 'Escape':

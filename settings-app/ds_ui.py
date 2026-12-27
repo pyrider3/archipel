@@ -50,6 +50,9 @@ class Row:
             s.step(dt)
 
     # to override
+    def sync(self):
+        pass
+
     def draw(self, ui, cr, x, y, w):
         pass
 
@@ -62,12 +65,18 @@ class Row:
 class Text(Row):
     """A one-line text field: shows the value, click it to type (the app floats a real entry over it), Enter applies."""
 
-    def __init__(self, title, sub, get, set_, placeholder='点击输入', secret=False):
+    def __init__(self, title, sub, get, set_, placeholder='点击输入', secret=False, instant=False):
         super().__init__()
         self.title, self.sub, self.get, self.set_, self.ph = title, sub, get, set_, placeholder
-        self.secret = secret
+        self.secret, self.instant = secret, instant
         self.value = str(get() or '')
         self.h = 64.0 if sub else 54.0
+
+    def sync(self):
+        try:
+            self.value = str(self.get() or '')
+        except Exception:
+            pass
 
     def draw(self, ui, cr, x, y, w):
         fw, fh = 210.0, 34.0
@@ -139,6 +148,13 @@ class Switch(Row):
     def set_back(self, v):
         self.value = bool(v)
 
+    def sync(self):
+        try:
+            v = self.get()
+            self.value = bool(self.default if v is None else v)
+        except Exception:
+            pass
+
 
 class Seg(Row):
     def __init__(self, title, sub, options, get, set_, default=None):
@@ -206,6 +222,14 @@ class Seg(Row):
     def set_back(self, v):
         if v in self.values:
             self.value = v
+
+    def sync(self):
+        try:
+            cur = self.get()
+            if cur in self.values:
+                self.value = cur
+        except Exception:
+            pass
 
 
 class Step(Row):
@@ -330,6 +354,16 @@ class Step(Row):
 
     def set_back(self, v):
         self.value = int(v)
+
+    def sync(self):
+        if self.dragging:
+            return
+        try:
+            v = self.get()
+            if v is not None:
+                self.value = int(max(self.lo, min(self.hi, v)))
+        except Exception:
+            pass
 
 
 class Button(Row):
@@ -471,11 +505,24 @@ class Group:
 
 
 class Page:
-    def __init__(self, title, *items):
+    def __init__(self, title, *items, on_sync=None):
         self.title = title
         self.items = items             # Section | Group
+        self.on_sync = on_sync
         self.scroll = Spring(0, omega=18, zeta=.95)
         self.target = 0.0
+
+    def sync(self):
+        if callable(self.on_sync):
+            try:
+                self.on_sync()
+            except Exception:
+                pass
+        for r in self.rows():
+            try:
+                r.sync()
+            except Exception:
+                pass
 
     @property
     def items(self):
@@ -513,6 +560,7 @@ class Ui:
         self.pointer = None
         self.apply_cb = apply_cb
         self.edit_cb = None
+        self.capture_cb = None
         self.last_zone = None
         self.pressed = {}
         self.view_top = 0.0
@@ -582,11 +630,19 @@ class StyleCards(Row):
 
     def __init__(self, options, get, set_, default):
         super().__init__()
-        self.options, self.get, self.set_ = options, get, set_
+        self.options, self.get, self.set_, self.default = options, get, set_, default
         self.title = '整体风格'
         cur = get()
         self.value = cur if cur in [k for k, _l, _s in options] else default
         self.h = 94.0 + self.tall
+
+    def sync(self):
+        try:
+            cur = self.get()
+            if cur in [k for k, _l, _s in self.options]:
+                self.value = cur
+        except Exception:
+            pass
 
     @staticmethod
     def seed():
@@ -718,6 +774,14 @@ class StyleCards(Row):
     def set_back(self, v):
         self.value = v
 
+    def sync(self):
+        try:
+            cur = self.get()
+            if cur in [k for k, _c in self.options]:
+                self.value = cur
+        except Exception:
+            pass
+
 
 class BarCards(StyleCards):
     """The looks of the bar, each with a piece of it (faces/NAME.png, twice as large as it is shown)."""
@@ -805,6 +869,14 @@ class Swatches(Row):
 
     def set_back(self, v):
         self.value = v
+
+    def sync(self):
+        try:
+            cur = self.get()
+            if cur in [k for k, _c in self.options]:
+                self.value = cur
+        except Exception:
+            pass
 
 
 class AppRow(Row):
@@ -1127,6 +1199,16 @@ class Choice(Row):
     def set_back(self, v):
         self.value = v
 
+    def sync(self):
+        if self.open:
+            return
+        try:
+            cur = self.get()
+            if cur is not None:
+                self.value = cur
+        except Exception:
+            pass
+
 
 class Tiles(Row):
     """Quick controls: a grid of big toggle tiles. items: dicts with title, icon, on, sub, set(new) and optional go().
@@ -1324,6 +1406,12 @@ class ColorPick(Row):
     def set_back(self, v):
         self.value = str(v or '')
 
+    def sync(self):
+        try:
+            self.value = str(self.get() or '')
+        except Exception:
+            pass
+
 
 class PaletteCards(Row):
     """2-column visual palette cards showing bg/surface/accent/text preview swatches."""
@@ -1413,3 +1501,64 @@ class PaletteCards(Row):
 
     def set_back(self, v):
         self.value = v
+
+    def sync(self):
+        try:
+            self.value = self.get()
+        except Exception:
+            pass
+
+
+class KeyBind(Row):
+    """Shortcut combo field: click the pill to edit text, or click '录制按键' to press a real combo."""
+
+    def __init__(self, title, sub, get, set_, placeholder='点击录制或输入'):
+        super().__init__()
+        self.title, self.sub, self.get, self.set_, self.ph = title, sub, get, set_, placeholder
+        self.secret = False
+        self.instant = True
+        self.recording = False
+        self.value = str(get() or '')
+        self.h = 64.0 if sub else 54.0
+
+    def sync(self):
+        if not self.recording:
+            try:
+                self.value = str(self.get() or '')
+            except Exception:
+                pass
+
+    def draw(self, ui, cr, x, y, w):
+        cy = y + self.h / 2
+        rec_label = '按下按键…' if self.recording else '录制按键'
+        rec_w = 82.0
+        box_w = 176.0
+        self.title_block(ui, cr, x + PAD, y, self.title, self.sub, w - rec_w - box_w - 64)
+        rx = x + w - PAD - rec_w
+        rhot = ui.zone(self, 'record', rx, cy - 16, rec_w, 32)
+        rrect(cr, rx, cy - 16, rec_w, 32, 16)
+        if self.recording:
+            cr.set_source_rgba(*ui.accent, .92)
+        else:
+            cr.set_source_rgba(*ui.txt, .16 if rhot else .08)
+        cr.fill()
+        rlay = gfx.text_layout(rec_label, 12.5, True)
+        rlw, rlh = gfx.text_size(rlay)
+        dl(cr, rlay, rx + (rec_w - rlw) / 2, cy - rlh / 2, (1, 1, 1, 1) if self.recording else (*ui.txt, .9))
+
+        bx = rx - 8 - box_w
+        bhot = ui.zone(self, 'edit', bx, cy - 16, box_w, 32)
+        rrect(cr, bx, cy - 16, box_w, 32, 12)
+        cr.set_source_rgba(*ui.txt, .14 if bhot else .08)
+        cr.fill()
+        shown = '请按下组合键 (Esc 取消)' if self.recording else (self.value or self.ph)
+        lay = gfx.make_layout(shown, 13, bool(self.value and not self.recording), width=box_w - 20, lines=1)
+        dl(cr, lay, bx + 10, cy - gfx.text_size(lay)[1] / 2, (*ui.accent, 1) if self.recording else (*ui.txt, .95 if self.value else .38))
+
+    def click(self, ui, kind, lx, ly):
+        if kind == 'record' and ui.capture_cb:
+            ui.capture_cb(None if self.recording else self)
+        elif kind == 'edit' and ui.edit_cb and ui.last_zone:
+            if self.recording and ui.capture_cb:
+                ui.capture_cb(None)
+            ui.edit_cb(self, ui.last_zone)

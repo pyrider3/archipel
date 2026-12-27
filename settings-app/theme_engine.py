@@ -204,12 +204,27 @@ def extract_accent_from_image(path):
     return '#3584e4'
 
 
+def active_wallpaper_image(path=None):
+    """Return the image currently visible on desktop: explicit path, or running Wallpaper Engine preview, or static wallpaper."""
+    if path and Path(path).expanduser().is_file():
+        return str(Path(path).expanduser()), 'static'
+    wid = B.we_current()
+    if wid:
+        for it in B.we_list():
+            if it['id'] == wid and it.get('thumb') and Path(it['thumb']).is_file():
+                return it['thumb'], 'we'
+    static = B.wall_get()
+    if static and Path(static).expanduser().is_file():
+        return str(Path(static).expanduser()), 'static'
+    return None, None
+
+
 def extract_wallpaper_palette(path=None):
-    """Generate and apply a Material You palette from the given or current static wallpaper."""
-    target = path or B.wall_get()
-    if not target or not Path(target).expanduser().is_file():
+    """Generate and apply a Material You palette from the currently visible wallpaper (static or Wallpaper Engine preview)."""
+    target, _kind = active_wallpaper_image(path)
+    if not target:
         return None
-    accent_hex = extract_accent_from_image(str(Path(target).expanduser()))
+    accent_hex = extract_accent_from_image(target)
     rgb = material.from_hex(accent_hex)
     d = material.roles(rgb, True)
     l = material.roles(rgb, False)
@@ -275,12 +290,12 @@ def effective_color(key):
 
 
 def custom_color_set(key, value):
-    """Set one custom HEX color in settings.json['colors'], or pass ''/None to reset it."""
+    """Set one custom HEX color in settings.json['colors'], or pass ''/'auto'/None to reset it (keeps style.json synced)."""
     cur = dict(B.ncfg_get('colors') or {})
-    if not value:
+    if not value or value == 'auto':
         cur.pop(key, None)
         ok = B.ncfg_set('colors', cur)
-        if key == 'accent' and B.json_get(STYLE_FILE, 'accent', 'auto') != 'auto':
+        if key == 'accent':
             B.json_set(STYLE_FILE, 'accent', 'auto')
         return ok
     hx = normalize_hex(value)
@@ -289,8 +304,7 @@ def custom_color_set(key, value):
     cur[key] = hx
     ok = B.ncfg_set('colors', cur)
     if ok and key == 'accent':
-        if B.json_get(STYLE_FILE, 'accent', 'auto') != 'auto':
-            B.json_set(STYLE_FILE, 'accent', hx)
+        B.json_set(STYLE_FILE, 'accent', hx)
         if B.ncfg_get('theme.sync_niri_accent', False):
             B.niri_set('edge_color', hx)
     return ok
@@ -367,29 +381,27 @@ def _sync_qt_conf(path, dark):
 
 
 def system_scheme_set(mode, sync_shell=None):
-    """Switch system/app dark or light mode ('dark' | 'light'), syncing gsettings + GTK3/GTK4 + optional Qt & shell."""
+    """Unified dark/light switch ('dark' | 'light'): keeps system apps (gsettings + GTK3/4 + Qt) and Archipel shell in sync."""
     dark = mode == 'dark'
     gval = 'prefer-dark' if dark else 'prefer-light'
-    ok_g = B.run(['gsettings', 'set', 'org.gnome.desktop.interface', 'color-scheme', gval])[0] == 0
-    if B.ncfg_get('theme.sync_gtk', True):
+    sync_sys = B.ncfg_get('theme.sync_system', True)
+    ok_g = True
+    if sync_sys:
+        ok_g = B.run(['gsettings', 'set', 'org.gnome.desktop.interface', 'color-scheme', gval])[0] == 0
         for ver in ('gtk-3.0', 'gtk-4.0'):
             try:
                 _sync_gtk_ini(HOME / '.config' / ver / 'settings.ini', dark)
             except OSError:
                 pass
-    if B.ncfg_get('theme.sync_qt', False):
         for qt in ('qt5ct', 'qt6ct'):
             try:
                 _sync_qt_conf(HOME / '.config' / qt / ('%s.conf' % qt), dark)
             except OSError:
                 pass
-    do_shell = B.ncfg_get('theme.sync_shell', True) if sync_shell is None else sync_shell
+    do_shell = True if sync_shell is None else sync_shell
     if do_shell:
         B.ncfg_set('theme.shell_mode', 'dark' if dark else 'light')
-        if B.json_get(STYLE_FILE, 'mode', 'auto') in ('dark', 'light'):
-            B.json_set(STYLE_FILE, 'mode', 'dark' if dark else 'light')
-        # If bar tone isn't locked by hand or follows mode, update when tone == 'auto' or matches previous
-        cur_tone = B.ncfg_get('bar.default.tone', 'light')
-        if B.ncfg_get('theme.sync_bar_tone', False) and cur_tone in ('light', 'dark', 'auto'):
+        B.json_set(STYLE_FILE, 'mode', 'auto' if sync_sys else ('dark' if dark else 'light'))
+        if B.ncfg_get('bar.default.tone', 'dark') in ('light', 'dark', 'auto') and B.json_get(STYLE_FILE, 'style', 'black') == 'liquid':
             B.ncfg_set('bar.default.tone', 'dark' if dark else 'light')
     return ok_g or True

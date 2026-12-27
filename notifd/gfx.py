@@ -102,7 +102,14 @@ class Theme:
         self.text = hex_rgb(d.get('text'), self.text)
         self.bg = hex_rgb(d.get('bg'), self.bg)
         self.danger = (1.0, .36, .38)
-        # Optional explicit color overrides from settings.json (empty by default)
+        # Legacy style.json accent (lower priority than explicit settings.json colors)
+        try:
+            own = json.loads((Path.home() / '.local/state/desk-style/style.json').read_text()).get('accent')
+        except (OSError, ValueError, AttributeError):
+            own = None
+        if isinstance(own, str) and own.startswith('#'):
+            self.accent = hex_rgb(own, self.accent)
+        # Explicit color overrides from settings.json (single source of truth when set)
         try:
             col = json.loads((Path.home() / '.config/archipel/settings.json').read_text()).get('colors')
             if isinstance(col, dict):
@@ -116,13 +123,6 @@ class Theme:
                     self.danger = hex_rgb(col['error'], self.danger)
         except (OSError, ValueError, AttributeError):
             pass
-        # desk settings can pin an accent for every island instead of following the theme
-        try:
-            own = json.loads((Path.home() / '.local/state/desk-style/style.json').read_text()).get('accent')
-        except (OSError, ValueError, AttributeError):
-            own = None
-        if isinstance(own, str) and own.startswith('#'):
-            self.accent = hex_rgb(own, self.accent)
         c = paper()
         if c:
             self.accent, self.text, self.bg, self.danger = c['primary'], c['text'], c['panel'], c['error']

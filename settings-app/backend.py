@@ -299,7 +299,7 @@ def we_current(output='eDP-1'):
         if 'linux-wallpaperengine' in line and '--bg' in line and ('--screen-root %s' % output) in line \
                 and 'run-on-igpu' not in line:
             parts = line.split()
-            return parts[parts.index('--bg') + 1]
+            return Path(parts[parts.index('--bg') + 1]).name
     return ''
 
 
@@ -545,9 +545,11 @@ def _niri_kdl():
     if g('frost') in ('all', 'none'):
         L += ['window-rule {', *['    exclude app-id="%s"' % a for a in (_never_frosted() if g('frost') == 'all' else ())],
               '    background-effect { blur %s; }' % str(g('frost') == 'all').lower(), '}']
-    for app, v in apps.items():
-        L += ['window-rule {', '    match app-id=%s' % niri_quote(app), '    opacity %.2f' % (v / 100), '}']
     rules = g('rules') if isinstance(g('rules'), dict) else {}
+    for app, v in apps.items():
+        if app in rules and isinstance(rules[app], dict) and 'opacity' in rules[app]:
+            continue
+        L += ['window-rule {', '    match app-id=%s' % niri_quote(app), '    opacity %.2f' % (v / 100), '}']
     for app, r in rules.items():
         if not isinstance(r, dict) or not r:
             continue
@@ -597,7 +599,14 @@ def _niri_kdl():
 
 def niri_rules():
     r = niri_get('rules')
-    return dict(r) if isinstance(r, dict) else {}
+    out = {k: dict(v) for k, v in r.items() if isinstance(v, dict)} if isinstance(r, dict) else {}
+    # Seamlessly fold legacy per-app opacity entries into unified window rules
+    apps = niri_get('apps')
+    if isinstance(apps, dict):
+        for app, op in apps.items():
+            if isinstance(op, (int, float)) and op < 100:
+                out.setdefault(app, {}).setdefault('opacity', int(op))
+    return out
 
 
 def niri_rule_set(app, key, value):
@@ -611,15 +620,22 @@ def niri_rule_set(app, key, value):
         rules[app] = cur
     else:
         rules.pop(app, None)
+    apps = dict(niri_get('apps') or {})
+    if app in apps:
+        apps.pop(app, None)
+        return niri_set_many({'rules': rules, 'apps': apps})
     return niri_set('rules', rules)
 
 
 def niri_rule_delete(app):
     rules = niri_rules()
-    if app not in rules:
+    apps = dict(niri_get('apps') or {})
+    changed = (app in rules) or (app in apps)
+    if not changed:
         return True
     rules.pop(app, None)
-    return niri_set('rules', rules)
+    apps.pop(app, None)
+    return niri_set_many({'rules': rules, 'apps': apps})
 
 
 def niri_custom_binds():
