@@ -402,6 +402,4 @@ def system_scheme_set(mode, sync_shell=None):
     if do_shell:
         B.ncfg_set('theme.shell_mode', 'dark' if dark else 'light')
         B.json_set(STYLE_FILE, 'mode', 'auto' if sync_sys else ('dark' if dark else 'light'))
-        if B.ncfg_get('bar.default.tone', 'dark') in ('light', 'dark', 'auto') and B.json_get(STYLE_FILE, 'style', 'black') == 'liquid':
-            B.ncfg_set('bar.default.tone', 'dark' if dark else 'light')
     return ok_g or True

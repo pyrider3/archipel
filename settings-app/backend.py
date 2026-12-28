@@ -354,7 +354,8 @@ NIRI_PREFS = HOUSE / ('umbriel-appearance.json' if UMBRIEL else 'hypr-appearance
 NIRI_INCLUDE = 'include optional=true "desk-appearance.kdl"'
 NIRI_DEFAULTS = {'gaps': 10, 'ring': 1, 'shadow': False, 'softness': 50, 'spread': 0, 'radius_on': False, 'radius': 12,
                  'passes': 4, 'offset': 5, 'noise': 15, 'saturation': 125, 'slowdown': 100,
-                 'active': 100, 'inactive': 100, 'float': 0, 'frost': 'keep', 'apps': {}, 'rules': {}, 'binds': {}}
+                 'active': 100, 'inactive': 100, 'float': 0, 'frost': 'keep', 'term_frost': 'follow', 'apps': {}, 'rules': {}, 'binds': {}}
+TERM_RE = r'^(kitty|Alacritty|alacritty|foot|footclient|org\.codeberg\.dnkl\.foot|org\.wezfurlong\.wezterm|wezterm|com\.mitchellh\.ghostty|ghostty|rio|org\.gnome\.Console|kgx|konsole|org\.kde\.konsole)$'
 # what is only written once it has been changed here; until then the rest of niri's configuration decides, and niri_get() says what
 NIRI_FOUND = ('edge', 'edge_width', 'edge_color', 'edge_dim', 'width', 'center', 'single', 'side', 'updown', 'csd', 'follow', 'warp', 'corner', 'back')
 
@@ -422,7 +423,7 @@ def niri_found():
     if HYPRLAND:
         return hypr.found()
     out = dict(edge='off', edge_width=40, edge_color='#7fc8ff', edge_dim='#505050', width='50', center='never', single=False, side=0, updown=0,
-               csd=False, follow=False, warp=False, corner=True, back=False)
+               csd=False, follow=False, warp=False, corner=True, back=False, active=100, inactive=100)
     on = {'focus-ring': True, 'border': False}
     size = {'focus-ring': 4.0, 'border': 4.0}
     colors = {'focus-ring': {}, 'border': {}}
@@ -465,6 +466,16 @@ def niri_found():
                     elif n[0] == 'struts':
                         d = {i[0]: round(float(i[1][0])) for i in n[3] if i[1]}
                         out.update(side=d.get('left', 0), updown=d.get('bottom', 0))
+            elif name == 'window-rule':
+                matches = [n for n in inner if n[0] == 'match']
+                excludes = [n for n in inner if n[0] == 'exclude']
+                op = next((round(float(n[1][0]) * 100) for n in inner if n[0] == 'opacity' and n[1]), None)
+                if op is not None and not excludes:
+                    if not matches:
+                        out['active'] = out['inactive'] = max(30, min(100, op))
+                    elif len(matches) == 1 and set(matches[0][2]) == {'is-focused'}:
+                        k = 'active' if matches[0][2]['is-focused'] == 'true' else 'inactive'
+                        out[k] = max(30, min(100, op))
     except (ValueError, IndexError, RecursionError):
         pass
     kind = 'border' if on['border'] else 'focus-ring'
@@ -479,7 +490,7 @@ _found = [None, None]
 
 
 def niri_get(key):
-    if key in NIRI_DEFAULTS and not (UMBRIEL and key in umb.SAID) and not (HYPRLAND and key in hypr.SAID):
+    if key in NIRI_DEFAULTS and key not in ('active', 'inactive') and not (UMBRIEL and key in umb.SAID) and not (HYPRLAND and key in hypr.SAID):
         return json_get(NIRI_PREFS, key, NIRI_DEFAULTS[key])
     v = json_get(NIRI_PREFS, key, None)
     if v is not None:
@@ -491,7 +502,7 @@ def niri_get(key):
         stamp = []
     if _found[0] != stamp:
         _found[:] = stamp, niri_found()
-    return _found[1][key]
+    return _found[1].get(key, NIRI_DEFAULTS.get(key))
 
 
 def niri_changed():
@@ -550,17 +561,31 @@ def _niri_kdl():
     if g('radius_on'):
         L += ['window-rule {', '    geometry-corner-radius %d' % g('radius'), '    clip-to-geometry true', '}']
     # see-through windows. What lies behind them is only frosted where that is asked for.
+    prefs_raw = _read_dict(NIRI_PREFS)
     apps = {k: v for k, v in g('apps').items() if isinstance(v, (int, float))} if isinstance(g('apps'), dict) else {}
-    if g('active') < 100 or g('inactive') < 100 or g('float') or any(v < 100 for v in apps.values()):
+    if g('active') < 100 or g('inactive') < 100 or (0 < g('float') < 100) or any(v < 100 for v in apps.values()):
         L += ['window-rule {', '    draw-border-with-background false', '}']
-    for when, v in (('true', g('active')), ('false', g('inactive'))):
-        if v < 100:
+    for when, key in (('true', 'active'), ('false', 'inactive')):
+        v = g(key)
+        if key in prefs_raw or v < 100:
             L += ['window-rule {', '    match is-focused=%s' % when, '    opacity %.2f' % (v / 100), '}']
     if g('float'):
         L += ['window-rule {', '    match is-floating=true', '    opacity %.2f' % (g('float') / 100), '}']
-    if g('frost') in ('all', 'none'):
-        L += ['window-rule {', *['    exclude app-id="%s"' % a for a in (_never_frosted() if g('frost') == 'all' else ())],
-              '    background-effect { blur %s; }' % str(g('frost') == 'all').lower(), '}']
+    if g('frost') == 'none':
+        L += ['window-rule {', '    background-effect { blur false; xray false; }', '}']
+    elif g('frost') == 'all':
+        L += ['window-rule {', '    match is-floating=false',
+              '    background-effect { blur true; xray true; }', '}']
+        L += ['window-rule {', '    match is-floating=true',
+              '    background-effect { blur true; xray false; }', '}']
+    if g('term_frost') == 'clear':
+        L += ['window-rule {', '    match app-id=r#"%s"#' % TERM_RE,
+              '    background-effect { blur false; xray false; }', '}']
+    elif g('term_frost') == 'blur':
+        L += ['window-rule {', '    match app-id=r#"%s"#' % TERM_RE, '    match is-floating=false',
+              '    background-effect { blur true; xray true; }', '}']
+        L += ['window-rule {', '    match app-id=r#"%s"#' % TERM_RE, '    match is-floating=true',
+              '    background-effect { blur true; xray false; }', '}']
     rules = g('rules') if isinstance(g('rules'), dict) else {}
     for app, v in apps.items():
         if app in rules and isinstance(rules[app], dict) and 'opacity' in rules[app]:
@@ -578,11 +603,13 @@ def _niri_kdl():
         if isinstance(wval, str) and wval.isdigit() and 15 <= int(wval) <= 100:
             body.append('    default-column-width { proportion %.5f; }' % (int(wval) / 100.0))
         if r.get('blur') in ('on', 'off'):
-            body.append('    background-effect { blur %s; }' % ('true' if r['blur'] == 'on' else 'false'))
+            body.append('    background-effect { blur true; xray true; }' if r['blur'] == 'on' else '    background-effect { blur false; xray false; }')
         if isinstance(r.get('radius'), (int, float)) and r['radius'] >= 0:
             body += ['    geometry-corner-radius %d' % int(r['radius']), '    clip-to-geometry true']
-        if isinstance(r.get('opacity'), (int, float)) and 30 <= r['opacity'] < 100:
-            body += ['    draw-border-with-background false', '    opacity %.2f' % (float(r['opacity']) / 100.0)]
+        if isinstance(r.get('opacity'), (int, float)) and 30 <= r['opacity'] <= 100:
+            if r['opacity'] < 100:
+                body.append('    draw-border-with-background false')
+            body.append('    opacity %.2f' % (float(r['opacity']) / 100.0))
         ws = str(r.get('workspace') or '').strip().replace('"', '')
         if ws:
             body.append('    open-on-workspace "%s"' % ws)
@@ -590,6 +617,8 @@ def _niri_kdl():
             body.append('    block-out-from "screen-capture"')
         if len(body) > 1:
             L += ['window-rule {', *body, '}']
+    # Floating windows can overlap other windows; keep xray off so they show the window behind them rather than the wallpaper.
+    L += ['window-rule {', '    match is-floating=true', '    background-effect { xray false; }', '}']
     binds = g('binds') if isinstance(g('binds'), dict) else {}
     if binds:
         blines = []
@@ -620,7 +649,7 @@ def niri_rules():
     apps = niri_get('apps')
     if isinstance(apps, dict):
         for app, op in apps.items():
-            if isinstance(op, (int, float)) and op < 100:
+            if isinstance(op, (int, float)) and op <= 100:
                 out.setdefault(app, {}).setdefault('opacity', int(op))
     return out
 

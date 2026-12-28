@@ -26,8 +26,10 @@ class Service:
                 continue                     # another shell has its own of these
             if name == 'osd' and self.host.settings.framed:
                 continue                     # the frame shows that itself
-            if name == 'switch' and (desk.umbriel() or table(self.host.settings.store.get(name)).get('style') == 'niri'):
-                continue                     # the compositor does that itself
+            if name == 'switch':
+                sw = table(self.host.settings.store.get(name))
+                if desk.umbriel() or (sw.get('style') == 'niri' and (sw.get('alt_style') or sw.get('style')) == 'niri'):
+                    continue                     # the compositor does that itself
             if table(self.host.settings.store.get(name)).get('enabled', usual) and not self.runs(name):
                 spawn_once(['python3', HERE.parent / 'islands' / path], 8)
 

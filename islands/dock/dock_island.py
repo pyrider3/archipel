@@ -2,8 +2,8 @@
 """The dock: your programs at the lower edge of the screen, and the ones that are running.
 
 It hides below the edge and comes up when the pointer touches it, or while the workspace is empty; dock.mode "always"
-keeps it there and leaves it room. Left click: focus the window, the next one, or start the program; middle: another
-window; right: a menu. Settings: dock.enabled, dock.mode, dock.scope ("workspace": only what is open on
+keeps it there, and dock.reserve decides whether it leaves room for itself. Left click: focus the window, the next one, or start the program; middle: another
+window; right: a menu. Settings: dock.enabled, dock.mode, dock.reserve, dock.scope ("workspace": only what is open on
 the workspace in front, besides the pinned programs), dock.size, dock.pinned (desktop file names).
 """
 import json
@@ -176,8 +176,9 @@ class Dock:
 
     # ------------------------------------------------------------------- state
     def wanted(self):
-        """Switched off: go at once."""
+        """Switched off: go at once; also apply dock option changes promptly."""
         if kit.option('dock.enabled', False):
+            self.place()
             return True
         self.app.quit()
         return False
@@ -200,11 +201,12 @@ class Dock:
         name, self.sw = self.screen
         self.base = float(max(28, min(80, kit.option('dock.size', 46))))
         self.always = kit.option('dock.mode', 'auto') == 'always'
+        self.reserve = bool(kit.option('dock.reserve', True))
         self.gap = float(max(4, min(28, kit.option('dock.gap', GAP))))
         self.grow = float(max(0, min(80, kit.option('dock.grow', int(GROW * 100))))) / 100.0
         self.hide_delay = float(max(10, min(200, kit.option('dock.hide_delay', 45)))) / 100.0
         self.show_empty = bool(kit.option('dock.show_empty', True))
-        want = (self.sw, self.base, self.always, self.gap, self.grow)
+        want = (self.sw, self.base, self.always, self.reserve, self.gap, self.grow)
         if want == self.sized:
             return
         self.sized = want
@@ -213,8 +215,8 @@ class Dock:
         self.da.set_content_width(int(self.sw))
         self.da.set_content_height(self.h)
         self.win.set_default_size(int(self.sw), self.h)
-        # it lies over the windows, but in the "always" mode it asks niri to leave them out of its strip
-        LS.set_exclusive_zone(self.win, int(self.base + 26) if self.always else 0)
+        # in "always" mode, reserve bottom space only when dock.reserve is enabled
+        LS.set_exclusive_zone(self.win, int(self.base + 26) if (self.always and self.reserve) else 0)
         self.key = None
         if self.win.get_mapped():
             self.win.set_visible(False)

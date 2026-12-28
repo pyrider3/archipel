@@ -224,13 +224,17 @@ def rules(prefs, usual):
 
     def rule(match, **what):
         out.extend(['', '[[window_rule]]', *('match.%s = %s' % (k, word(v)) for k, v in match.items()), *('%s = %s' % (k, word(v)) for k, v in what.items())])
-    for focused, v in ((True, g('active')), (False, g('inactive'))):
-        if v < 100:
+    for focused, key in ((True, 'active'), (False, 'inactive')):
+        v = g(key)
+        if key in prefs or v < 100:
             rule(dict(is_focused=focused), opacity=v / 100)
     if g('float'):
         rule(dict(is_floating=True), opacity=g('float') / 100)
     if g('frost') in ('all', 'none'):
         rule({}, blur=g('frost') == 'all')
+    if g('term_frost') in ('blur', 'clear'):
+        rule(dict(app_id=r'^(kitty|Alacritty|alacritty|foot|footclient|org\.codeberg\.dnkl\.foot|org\.wezfurlong\.wezterm|wezterm|com\.mitchellh\.ghostty|ghostty|rio|org\.gnome\.Console|kgx|konsole|org\.kde\.konsole)$'),
+             blur=g('term_frost') == 'blur')
     own = {k: dict(v) for k, v in (g('rules') or {}).items() if isinstance(v, dict)}
     for app, v in (g('apps') or {}).items():
         if isinstance(v, (int, float)):

@@ -224,7 +224,7 @@ class Bell:
         c.scale(SCALE, SCALE)
         cap = max(0.0, min(1.0, (self.width.x - W - 6) / 50))   # 0 = plain bell .. 1 = stretched capsule
         th = self.theme
-        text = rgb(th.get('text'), (.95, .95, .95))
+        text = rgb(th.get('bar_text') or th.get('text'), (.95, .95, .95))
         accent = rgb(th.get('accent'), (.21, .52, .89))
         danger = (1.0, .38, .4)
         mono = time.monotonic()

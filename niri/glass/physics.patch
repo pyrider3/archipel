@@ -1059,7 +1059,7 @@ index 00000000..804082c1
 +{"run_id":"1798247159-945953372","line":539,"new":null,"old":null}
 +{"run_id":"1798247159-945953372","line":216,"new":null,"old":null}
 diff --git a/src/layout/tile.rs b/src/layout/tile.rs
-index 2ff84fa2..57153c68 100644
+index 2ff84fa2..aef70ca6 100644
 --- a/src/layout/tile.rs
 +++ b/src/layout/tile.rs
 @@ -1,6 +1,8 @@
@@ -1321,16 +1321,68 @@ index 2ff84fa2..57153c68 100644
                          );
  
                          // We're drawing the resize shader, not the offscreen directly.
-@@ -1382,7 +1575,15 @@ impl<W: LayoutElement> Tile<W> {
+@@ -1358,6 +1551,47 @@ impl<W: LayoutElement> Tile<W> {
+         );
+     }
+ 
++    fn render_nonxray_background(
++        &self,
++        ctx: RenderCtx<GlesRenderer>,
++        location: Point<f64, Logical>,
++        xray_pos: XrayPos,
++        push: &mut dyn FnMut(BackgroundEffectElement),
++    ) {
++        let fullscreen_progress = self.fullscreen_progress();
++        let expanded_progress = self.expanded_progress();
++        let bob_offset = self.bob_offset();
++        let location = location + bob_offset;
++        let xray_pos = xray_pos.offset(bob_offset);
++        let window_loc = self.window_loc();
++        let window_size = self.window_size();
++        let animated_window_size = self.animated_window_size();
++        let area = Rectangle::new(location + window_loc, animated_window_size);
++        let xray_pos = xray_pos.offset(window_loc);
++        let clip_to_geometry =
++            fullscreen_progress < 1. && self.window.rules().clip_to_geometry == Some(true);
++        let radius = self
++            .window
++            .geometry_corner_radius()
++            .scaled_by(1. - expanded_progress as f32);
++        let surface_anim_scale = animated_window_size / window_size;
++
++        self.window.render_background_effect(
++            ctx,
++            area,
++            self.scale,
++            clip_to_geometry,
++            surface_anim_scale,
++            radius,
++            xray_pos,
++            &mut |elem| {
++                if !matches!(elem, BackgroundEffectElement::Xray(_)) {
++                    push(elem);
++                }
++            },
++        );
++    }
++
+     pub fn render<R: NiriRenderer>(
+         &self,
+         mut ctx: RenderCtx<R>,
+@@ -1382,7 +1616,19 @@ impl<W: LayoutElement> Tile<W> {
          let mut pushed = false;
          self.window().set_offscreen_data(None);
  
 -        if let Some(open) = &self.open_animation {
 +        let mut location = location;
++        let mut xray_pos = xray_pos;
 +        let mut swinging = self.wobble.as_ref().filter(|wobble| !wobble.is_calm());
 +        if self.open_animation.is_none() {
 +            if let Some(away) = swinging.and_then(Wobble::flat) {
-+                location += away.to_physical_precise_round(scale).to_logical(scale);
++                let away = away.to_physical_precise_round(scale).to_logical(scale);
++                location += away;
++                // What shows through the window stays where it is.
++                xray_pos = xray_pos.offset(away);
 +                swinging = None;
 +            }
 +        }
@@ -1338,7 +1390,7 @@ index 2ff84fa2..57153c68 100644
              let mut ctx = ctx.as_gles();
              let mut elements = Vec::new();
              self.render_inner(
-@@ -1409,6 +1610,31 @@ impl<W: LayoutElement> Tile<W> {
+@@ -1409,6 +1655,55 @@ impl<W: LayoutElement> Tile<W> {
                      warn!("error rendering window opening animation: {err:?}");
                  }
              }
@@ -1348,19 +1400,43 @@ index 2ff84fa2..57153c68 100644
 +                .open_animation
 +                .as_ref()
 +                .map_or(tile_alpha, |open| tile_alpha * (open.progress() * 1.8).min(1.) as f32);
++            let middle = wobble.middle();
 +            let mut ctx = ctx.as_gles();
 +            let mut elements = Vec::new();
++            let mut has_nonxray = false;
 +            self.render_inner(
 +                ctx.r(),
 +                Point::new(0., 0.),
-+                xray_pos,
++                // It is drawn together with the window, so as far off as the window is on average.
++                xray_pos.offset(middle),
 +                focus_ring,
-+                &mut |elem| elements.push(elem),
++                &mut |elem| {
++                    // Non-xray blur captures the real framebuffer, so keep it out of the blank offscreen buffer.
++                    if matches!(
++                        elem,
++                        TileRenderElement::BackgroundEffect(
++                            BackgroundEffectElement::FramebufferEffect(_)
++                        )
++                    ) {
++                        has_nonxray = true;
++                    } else {
++                        elements.push(elem);
++                    }
++                },
 +            );
 +            match wobble.render(ctx.renderer, &elements, location, scale, tile_alpha) {
 +                Ok((elem, data)) => {
 +                    self.window().set_offscreen_data(Some(data));
 +                    push(elem.into());
++                    if has_nonxray && self.open_animation.is_none() && tile_alpha >= 0.99 {
++                        let shift = middle.to_physical_precise_round(scale).to_logical(scale);
++                        self.render_nonxray_background(
++                            ctx.r(),
++                            location + shift,
++                            xray_pos.offset(shift),
++                            &mut |elem| push(elem.into()),
++                        );
++                    }
 +                    pushed = true;
 +                }
 +                Err(err) => {
@@ -1372,10 +1448,10 @@ index 2ff84fa2..57153c68 100644
              let mut elements = Vec::new();
 diff --git a/src/layout/wobble.rs b/src/layout/wobble.rs
 new file mode 100644
-index 00000000..63c147a7
+index 00000000..fedb53ae
 --- /dev/null
 +++ b/src/layout/wobble.rs
-@@ -0,0 +1,802 @@
+@@ -0,0 +1,811 @@
 +//! Windows with a body. One that is dragged is a piece of cloth, held where the pointer has grabbed it. All others stay flat
 +//! while their row moves, but each is a little late, like the carriages of a train, and they run into each other when it
 +//! stops (`physics.rs`); they stretch when the workspace moves up or down; and they are dented where something hits them.
@@ -1704,6 +1780,15 @@ index 00000000..63c147a7
 +    pub fn flat(&self) -> Option<Point<f64, Logical>> {
 +        let flat = self.held_by == Held::Not && self.away.iter().all(|p| p[0].hypot(p[1]) < 0.3);
 +        flat.then(|| Point::from((Self::nudged(self.nudge[0]), Self::nudged(self.nudge[1]))))
++    }
++
++    /// How far away from its place it is drawn, on average.
++    pub fn middle(&self) -> Point<f64, Logical> {
++        let [x, y] = self
++            .surface()
++            .iter()
++            .fold([0., 0.], |sum, p| [sum[0] + p[0], sum[1] + p[1]]);
++        Point::from((x / (N * N) as f64, y / (N * N) as f64))
 +    }
 +
 +    pub fn is_calm(&self) -> bool {

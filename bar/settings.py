@@ -25,13 +25,17 @@ STYLE = STATE / 'desk-style/style.json'                    # what the islands ar
 
 
 def tone(choice):
-    """What the pieces of the bar are made of: light or dark glass, or solid (black, material), as the islands are."""
+    """What the pieces of the bar are made of: light or dark glass, solid black or white, or material."""
     style = read_json(STYLE).get('style') or 'black'
-    return style if style in ('black', 'material') else choice
+    if style == 'material':
+        return 'material'
+    if style == 'black':
+        return 'white' if choice == 'light' else 'black'
+    return choice
 
 
 BAR = dict(thickness=34, padding=14, edge_padding=-1, spacing=6, capsule=True, capsule_padding=6.0, capsule_thickness=.76,
-           capsule_opacity=.5, radius=15, face='capsules', base='glass', smoke=.3, ground=1.0, ghost=True, lights=False, tone='light', middle='icons', opens='touch', wheel='', font='', heavy=True, round=17, room=100, apart=20, size=100, air=-1, background_opacity=0.0, reserve_space=True, layer='top',
+           capsule_opacity=.5, radius=15, face='capsules', base='glass', smoke=.3, ground=1.0, ghost=True, lights=False, tone='auto', middle='icons', opens='touch', wheel='', font='', heavy=True, round=17, room=100, apart=20, size=100, air=-1, background_opacity=0.0, reserve_space=True, layer='top',
            scroll_up=['niri', 'msg', 'action', 'focus-column-left'],
            scroll_down=['niri', 'msg', 'action', 'focus-column-right'])
 # face "words": only text and signs (components/words.py). What they lie on is `base`: "glass", a floating pane (pane.py; smoke: how
@@ -154,27 +158,42 @@ class Settings:
         self.tall = max(12, round(thick * self.zoom + 2 * air)) if self.drawn else int(thick)          # down to where the windows begin
         self.zone = max(1, self.tall - self.gap)                # niri adds the gap itself
         self.framed = table(self.store.get('frame')).get('enabled') is True      # islands/frame instead of the bar
-        self.colors = dict(COLORS, **self.palette())
-        self.colors.update(self.paper())
+        theme_cfg = table(self.store.get('theme'))
+        shell_mode = 'light' if theme_cfg.get('shell_mode') == 'light' else 'dark'
+        raw_tone = own.get('tone', self.bar['tone'])
+        if raw_tone in ('light', 'dark'):
+            bar_mode = raw_tone
+        elif self.look[0] or read_json(STYLE).get('style') == 'liquid':
+            bar_mode = 'dark' if self.look[1] else 'light'
+        else:
+            bar_mode = shell_mode
+        bar_dark = bar_mode == 'dark'
+        self.bar_dark = bar_dark
+        store_colors = {k: v for k, v in table(self.store.get('colors')).items() if isinstance(v, str) and v.startswith('#') and len(v) == 7}
+        plain_base = dict(COLORS, **self.palette(shell_mode))
+        plain_base.update(self.paper(accent=plain_base['accent']))
+        self.plain = dict(plain_base, **store_colors, **table(self.mine.get('colors')))      # for the islands: a look of the bar is not theirs
+        self.colors = dict(COLORS, **self.palette(bar_mode))
+        self.colors.update(self.paper(bar_dark, accent=self.colors['accent']))
         if self.look[0]:
             self.bar['capsule_opacity'] = 1.0                   # Material is never see-through
-        store_colors = {k: v for k, v in table(self.store.get('colors')).items() if isinstance(v, str) and v.startswith('#') and len(v) == 7}
-        self.plain = dict(self.colors, **store_colors, **table(self.mine.get('colors')))      # for the islands: a look of the bar is not theirs
         if words:
             self.colors.update(bg=self.paper(True).get('surface', WORDS['bg']), text='#ffffff')      # light words: always on dark
         elif face == 'stickers':
             self.colors.update(text='#ffffff')
         self.glass = ''
         if face == 'fused':
-            choice = own.get('tone', self.bar['tone'])
-            choice = choice if choice in ('light', 'dark') else 'dark' if self.look[1] else 'light'
-            self.glass = tone(choice)
-            if self.glass == 'light':
+            self.glass = tone(bar_mode)
+            if self.glass in ('light', 'white'):
                 self.colors.update(text='#17171c', soft='#70717a')
+                if self.glass == 'white' and sum(int(self.colors['surface'][i:i + 2], 16) for i in (1, 3, 5)) < 380:
+                    self.colors['surface'] = '#ffffff'
             elif self.glass != 'material':
                 self.colors.update(text='#f5f6fa', soft='#a5a7b2')
+                if self.glass == 'black' and sum(int(self.colors['surface'][i:i + 2], 16) for i in (1, 3, 5)) > 380:
+                    self.colors['surface'] = '#000000'
         if 'soft' not in self.colors:
-            self.colors['soft'] = '#8a8c96'
+            self.colors['soft'] = '#8a8c96' if bar_dark else '#646670'
         self.colors.update(store_colors)
         self.colors.update(table(self.mine.get('colors')))
 
@@ -193,28 +212,28 @@ class Settings:
         except (TypeError, ValueError):
             return usual
 
-    def palette(self):
+    def palette(self, mode=None):
         """palette.json: {"dark": {"primary": "#…", "on_surface": …}, "light": {…}}, the format of Noctalia's palettes."""
         theme = table(self.store.get('theme'))
         data = read_json(PALETTE)
-        mode = 'light' if theme.get('shell_mode') == 'light' else 'dark'
+        mode = mode if mode in ('dark', 'light') else ('light' if theme.get('shell_mode') == 'light' else 'dark')
         p = table(data.get(mode)) or table(data.get('dark'))
         out = {mine: p[his] for mine, his in (('accent', 'primary'), ('text', 'on_surface'), ('surface', 'surface_container'),
                                               ('bg', 'surface')) if isinstance(p.get(his), str)}
-        if mode == 'light' and not p:
+        if mode == 'light' and not table(data.get('light')):
             out.update(text='#1c1c20', surface='#ffffff', bg='#ffffff')
         if mode == 'dark' and theme.get('pure_black_dark', True):
             out.update(surface='#000000', bg='#000000')
         return out
 
-    def paper(self, dark=None):
+    def paper(self, dark=None, accent=None):
         """The Material style colours the bar too, all from one accent."""
         chosen, now, own = self.look
         dark = now if dark is None else dark
         if not chosen:
             return {}
         try:
-            c = material.roles(material.from_hex(own or self.colors['accent']), dark)
+            c = material.roles(material.from_hex(own or accent or self.colors['accent']), dark)
         except ValueError:                                  # an accent that is not written as #rrggbb
             return {}
         return {mine: material.to_hex(c[his]) for mine, his in (('accent', 'primary'), ('text', 'text'), ('surface', 'panel'), ('bg', 'surface'), ('error', 'error'))}

@@ -250,10 +250,10 @@ def page_rules(app):
                     set_field(aid, 'radius'), 'keep',
                 ))
                 rows.append(Step(
-                    '单独不透明度', '100% 为跟随全局；看视频/修图可单独设成 100%', 30, 100,
-                    lambda a=aid: int(B.niri_rules().get(a, {}).get('opacity', 100)),
-                    lambda v, a=aid: B.niri_rule_set(a, 'opacity', None if v >= 100 else int(v)),
-                    100, step=5, fmt=lambda v: '%d%%' % v if v < 100 else '跟随全局',
+                    '单独不透明度', '最左为跟随全局；看视频/修图可单独设成 100% 不透明', 25, 100,
+                    lambda a=aid: int(B.niri_rules().get(a, {}).get('opacity', 25)),
+                    lambda v, a=aid: B.niri_rule_set(a, 'opacity', None if v < 30 else int(v)),
+                    25, step=5, fmt=lambda v: '跟随全局' if v < 30 else '%d%%' % v,
                 ))
                 rows.append(Text(
                     '打开到指定工作区', '填写工作区名称，留空跟随当前工作区',

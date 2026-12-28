@@ -516,7 +516,7 @@ class Glass:
                 pairs, rest = [(keys[0], self.edges[keys[0]])], rest[-1:]
             for (key, pair), settled in zip(pairs, rest):
                 l, r = (snap_to(s.x) if settled else s.x for s in pair)
-                if key in want and self.bar.settings.glass == 'black':      # white words must not run ahead of the black below them
+                if key in want and self.bar.settings.glass in ('black', 'white'):      # words must not run ahead of the solid pill below them
                     l, r = min(l, want[key][0] + inset - 5), max(r, want[key][1] - inset + 5)
                 out.append((section, l, r))
         return out
@@ -535,14 +535,14 @@ class Glass:
         top = (height - THICK) / 2
         pieces = self.pieces(rows, lambda v: round(v * scale) / scale)
         settings, deck = self.bar.settings, self.bar.deck
-        light, more = settings.glass == 'light', []
+        light, more = settings.glass in ('light', 'white'), []
         if deck is not None:                               # the middle is a stack, which says itself what glass it needs
             if len(self.bar.parts.get('center', ())) < 2:
                 pieces = [p for p in pieces if p[0] != 'center']
             if not deck.out:
                 more = [(x + deck.middle, y + lift, *rest) for x, y, *rest in deck.shapes(deck.boxes())]
         if settings.glass in P.MELTING and self.melt(pieces, top + lift, alpha, settings.glass, more):
-            if settings.glass == 'black':
+            if settings.glass in ('black', 'white'):
                 self.fill(snap, pieces, more, top, rgba(settings.colors['surface']))
         else:
             self.gone()

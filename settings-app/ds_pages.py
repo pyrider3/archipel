@@ -335,7 +335,7 @@ def N(key):
 
 
 def page_glass(app):
-    frosted = lambda: B.niri_get('frost') != 'none'
+    frosted = lambda: B.niri_get('frost') != 'none' or B.niri_get('term_frost') == 'blur'
     return Page('透明与模糊',
         Group(WinMap(), card=False),
         Section('全局窗口透明度', '100% 是不透明；全屏时永远不透明'),
@@ -348,6 +348,7 @@ def page_glass(app):
                    [('去窗口规则', lambda: app.go('rules'), True)], on_click=lambda: app.go('rules'))),
         Section('透出来的地方', '窗口本身不透明时看不出区别'),
         Group(Seg('后面的画面', '照原来：各应用按 niri 配置里写的来', [('keep', '照原来'), ('all', '都磨砂'), ('none', '都清楚')], *N('frost'), 'keep'),
+              Seg('终端后面的画面', 'Kitty / Alacritty / Foot / WezTerm / Ghostty 等终端可单独设', [('follow', '跟随上面'), ('blur', '磨砂'), ('clear', '清楚')], *N('term_frost'), 'follow'),
               Step('磨砂有多柔', '越高越柔，越耗显卡', 1, 8, *N('passes'), 4).when(frosted),
               Step('磨砂范围', None, 1, 20, *N('offset'), 5).when(frosted),
               Step('颗粒', None, 0, 100, *N('noise'), 15, step=5, fmt=lambda v: '%.1f%%' % (v / 10)).when(frosted),
@@ -420,24 +421,49 @@ def page_columns(app):
 
 
 def page_switch(app):
-    """Mod+Tab (islands/switch)."""
-    get, put = C('switch.style', 'panel')
+    """Mod+Tab and Alt+Tab (islands/switch), independently configurable."""
     here = Path(__file__).resolve().parents[1]
+    native_label = '合成器自带' if B.HYPRLAND else 'niri 自带的'
+    styles = [('panel', '从顶栏长出来'), ('strip', '玻璃长条'), ('flip', '立体翻页'), ('niri', native_label)]
+    scopes = [('all', '全部工作区'), ('workspace', '当前工作区')]
 
     def start(argv):
         subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def choose(v):
-        ok = put(v)
-        if v != 'niri':                                    # it ends itself when it is not wanted; a second one ends at once
+    def ensure(v):
+        if v != 'niri':                                    # it ends itself when neither is wanted; a second one ends at once
             start(['python3', str(here / 'islands/kit/run.py'), str(here / 'islands/switch/switch_island.py')])
+
+    def mod_style_get():
+        return B.ncfg_get('switch.style', 'panel')
+
+    def mod_style_set(v):
+        # Preserve Alt+Tab's effective style before changing Win+Tab if Alt+Tab hasn't been customized yet.
+        if not B.ncfg_get('switch.alt_style', ''):
+            B.ncfg_set('switch.alt_style', mod_style_get())
+        ok = B.ncfg_set('switch.style', v)
+        ensure(v)
         return ok
-    ours = lambda: get() != 'niri'
+
+    def alt_style_get():
+        return B.ncfg_get('switch.alt_style', '') or mod_style_get()
+
+    def alt_style_set(v):
+        ok = B.ncfg_set('switch.alt_style', v)
+        ensure(v)
+        return ok
+
+    mod_ours = lambda: mod_style_get() != 'niri'
+    alt_ours = lambda: alt_style_get() != 'niri'
     return Page('切换窗口',
-        Section('按住 Win 点 Tab', '加 Shift 往回选，松开就切过去，Esc 取消；Win + ` 只在同一个程序的窗口里选'),
-        Group(Seg('样子', None, [('panel', '从顶栏长出来'), ('strip', '玻璃长条'), ('flip', '立体翻页'), ('niri', 'niri 自带的')], get, choose, 'panel'),
-              Seg('显示哪些窗口', None, [('all', '全部'), ('workspace', '当前工作区')], *C('switch.scope', 'all'), 'all').when(ours),
-              Button('看看效果', '方向键或鼠标选，回车切过去，Esc 关掉', '打开', lambda: start([str(here / 'bin/archipel-windows'), 'next', 'stay'])).when(ours)))
+        Section('Win + Tab（默认全部工作区）', '按住 Win 点 Tab，加 Shift 往回选，松开切过去，Esc 取消；Win + ` 切同程序窗口'),
+        Group(Seg('样子', None, styles, mod_style_get, mod_style_set, 'panel'),
+              Seg('显示哪些窗口', None, scopes, *C('switch.scope', 'all'), 'all').when(mod_ours),
+              Button('看看效果', '方向键或鼠标选，回车切过去，Esc 关掉', '打开', lambda: start([str(here / 'bin/archipel-windows'), 'next', 'mod', 'stay'])).when(mod_ours)),
+        Section('Alt + Tab（默认当前工作区）', '按住 Alt 点 Tab，样式与窗口范围独立于 Win + Tab；Alt + ` 切同程序窗口'),
+        Group(Seg('样子', None, styles, alt_style_get, alt_style_set, 'panel'),
+              Seg('显示哪些窗口', None, scopes, *C('switch.alt_scope', 'workspace'), 'workspace').when(alt_ours),
+              Button('看看效果', '方向键或鼠标选，回车切过去，Esc 关掉', '打开', lambda: start([str(here / 'bin/archipel-windows'), 'next', 'alt', 'stay'])).when(alt_ours)))
 
 
 def page_motion(app):
@@ -501,14 +527,14 @@ def page_bar(app):
     return Page('样式与尺寸',
         Section('样子', '下面只列出当前选中样式实际生效的调节项'),
         Group(BarCards(FACES, *C(b + 'face', 'capsules'), 'capsules'), card=False),
+        Section('顶栏深浅色', '可独立于系统与应用窗口设置当前顶栏明暗，无需切换全局主题').when(face('fused', 'capsules')),
+        Group(Seg('顶栏深浅', '跟随主题：随「外观与主题」自动切换；选深色或浅色则仅固定顶栏本身', [('auto', '跟随主题'), ('dark', '深色'), ('light', '浅色')], *C(b + 'tone', 'auto'), 'auto')).when(face('fused', 'capsules')),
         Section('尺寸与留白').when(drawn),
         Group(Step('整体缩放', '字、图标和玻璃一起缩放', 65, 130, *C(b + 'size', 100), 100, step=5, suffix='%'),
               Step('上下留白', '栏与屏幕顶边、与窗口之间的距离', 0, 12, air, lambda v: B.ncfg_set(b + 'air', v), 4, suffix=' px'),
               Step('左右边距', '栏最左/最右与屏幕边缘的间距', 0, 64, edge_pad, lambda v: B.ncfg_set(b + 'edge_padding', int(v)), 27, step=2, suffix=' px')).when(drawn),
         Section('玻璃').when(fused),
-        Group(Seg('颜色', None, [('light', '浅'), ('dark', '深'), ('auto', '跟随系统')], *C(b + 'tone', 'light'), 'light').when(styled('liquid')),
-              Info('颜色现在跟着“外观与主题 → 整体风格 / 主题与色盘”。想要透明玻璃可去整体风格切换到“通透液态”。', 50).when(styled('black', 'material')),
-              Step('圆角', '0 是方的', 0, 17, *C(b + 'round', 17), 17, suffix=' px'),
+        Group(Step('圆角', '0 是方的', 0, 17, *C(b + 'round', 17), 17, suffix=' px'),
               Step('两头的余地', '内容离玻璃边多远', 40, 200, *C(b + 'room', 100), 100, step=10, suffix='%'),
               Step('各部分隔多开', None, 6, 48, *C(b + 'apart', 20), 20, step=2, suffix=' px')).when(fused),
         Section('字').when(fused),
@@ -865,6 +891,7 @@ def page_dock(app):
         Section('程序坞', '屏幕下沿的程序图标；开启后可展开外观、动画与固定应用管理'),
         Group(Switch('打开程序坞', None, *C('dock.enabled', False), False),
               Seg('什么时候出现', None, [('auto', '鼠标碰到下沿'), ('always', '一直在')], *C('dock.mode', 'auto'), 'auto').when(dock_on),
+              Switch('为程序坞预留底部空间', '开启后平铺窗口会避开程序坞；关闭则浮在窗口上方不占空间', *C('dock.reserve', True), True).when(lambda: dock_on() and B.ncfg_get('dock.mode', 'auto') == 'always'),
               Seg('显示哪些程序', '固定在程序坞的图标一直都在', [('all', '全部'), ('workspace', '当前工作区')], *C('dock.scope', 'all'), 'all').when(dock_on),
               Switch('空工作区自动显示', '自动隐藏模式下，当前工作区没有窗口时自动浮出', *C('dock.show_empty', True), True).when(lambda: dock_on() and B.ncfg_get('dock.mode', 'auto') == 'auto'),
               Step('图标大小', None, 28, 80, *C('dock.size', 46), 46, step=2, suffix=' px').when(dock_on),

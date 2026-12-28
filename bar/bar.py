@@ -928,7 +928,7 @@ class Host:
         if desk.foreign():                                 # there they always take them (umbriel/archipel.toml, hyprland/archipel.lua)
             return
         rules = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'niri'
-        file, seen = rules / 'archipel-hide.kdl', self.settings.bar['face'] == 'fused' and self.settings.glass in pane.MELTING and pane.melts() and not self.settings.framed
+        file, seen = rules / 'archipel-hide.kdl', self.settings.bar['face'] == 'fused' and self.settings.glass in ('light', 'dark', 'black') and pane.melts() and not self.settings.framed
         try:
             if seen != file.exists() or file.name not in (rules / 'archipel.kdl').read_text():
                 return
@@ -982,7 +982,7 @@ class Host:
         """join NAME w: may it, and where? go: its first picture is there. leave: it shrinks back. done: it is gone."""
         if 'join' in d:
             for window, bar in self.bars.values():
-                if bar.face != 'fused' or self.settings.glass not in pane.MELTING or not pane.melts() or not window.get_visible() or not bar.reveal.t or bar.edit:
+                if bar.face != 'fused' or self.settings.glass not in ('light', 'dark', 'black') or not pane.melts() or not window.get_visible() or not bar.reveal.t or bar.edit:
                     continue
                 c = next((c for c in bar.all() if c.name == d['join'] and c.w > 0), None)
                 if c is None:

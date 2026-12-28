@@ -43,13 +43,28 @@ BIG = 1.5                                     # the size in which the icons are 
 EDGE = 4.0                                    # clear all round a tilted picture, so that its edge is smooth
 
 
-def style():
-    s = kit.option('switch.style', 'panel')
-    return s if s in STYLES else 'panel'
+def style_of(which='mod'):
+    base = kit.option('switch.style', 'panel')
+    base = base if base in STYLES else 'panel'
+    if which == 'alt':
+        s = kit.option('switch.alt_style', '')
+        return s if s in STYLES else base
+    return base
 
 
-def keys(on):
-    """Compositor's own Mod+Tab keys are replaced while the file is there."""
+def scope_of(which='mod'):
+    if which == 'alt':
+        s = kit.option('switch.alt_scope', 'workspace')
+        return s if s in ('all', 'workspace') else 'workspace'
+    s = kit.option('switch.scope', 'all')
+    return s if s in ('all', 'workspace') else 'all'
+
+
+def keys(mod_on, alt_on=None):
+    """Compositor's own Mod+Tab / Alt+Tab keys are replaced while the file is there."""
+    if alt_on is None:
+        alt_on = mod_on
+    on = bool(mod_on or alt_on)
     if desk.hyprland():
         file = desk.HYPR_CONF / 'archipel-switch.lua'
         try:
@@ -60,11 +75,12 @@ def keys(on):
                     file.unlink(missing_ok=True)
                     niri('Action', {'LoadConfigFile': {'path': None}})
                 return
-            rows = ['-- Mod+Tab of archipel (islands/switch). Managed automatically; choose "niri" in settings to disable.']
-            for mod in ('SUPER', 'ALT'):
+            rows = ['-- Mod+Tab / Alt+Tab of archipel (islands/switch). Managed automatically; choose "niri" in settings to disable.']
+            mods = ([('SUPER', 'mod')] if mod_on else []) + ([('ALT', 'alt')] if alt_on else [])
+            for mod, tag in mods:
                 for key, same in (('Tab', ''), ('grave', ' same')):
                     for shift, way in (('', 'next'), ('SHIFT + ', 'prev')):
-                        rows.append('hl.bind("%s + %s%s", hl.dsp.exec_cmd("%s %s%s"))' % (mod, shift, key, ROOT / 'bin/archipel-windows', way, same))
+                        rows.append('hl.bind("%s + %s%s", hl.dsp.exec_cmd("%s %s %s%s"))' % (mod, shift, key, ROOT / 'bin/archipel-windows', way, tag, same))
             text = '\n'.join(rows) + '\n'
             if not file.exists() or file.read_text() != text:
                 tmp = file.with_suffix('.tmp')
@@ -81,11 +97,12 @@ def keys(on):
         if not on:
             file.unlink(missing_ok=True)
             return
-        rows = ['// Mod+Tab of archipel (islands/switch). Written and removed by it: choose another one in the settings.', 'binds {']
-        for mod in ('Mod', 'Alt'):
+        rows = ['// Mod+Tab / Alt+Tab of archipel (islands/switch). Written and removed by it: choose another one in the settings.', 'binds {']
+        mods = ([('Mod', 'mod')] if mod_on else []) + ([('Alt', 'alt')] if alt_on else [])
+        for mod, tag in mods:
             for key, same in (('Tab', ''), ('grave', ' "same"')):
                 for shift, way in (('', 'next'), ('Shift+', 'prev')):
-                    rows.append('    %s+%s%s { spawn "%s" "%s"%s; }' % (mod, shift, key, ROOT / 'bin/archipel-windows', way, same))
+                    rows.append('    %s+%s%s { spawn "%s" "%s" "%s"%s; }' % (mod, shift, key, ROOT / 'bin/archipel-windows', way, tag, same))
         text = '\n'.join([*rows, '}', ''])
         if not file.exists() or file.read_text() != text:
             tmp = file.with_suffix('.tmp')
@@ -122,12 +139,12 @@ class Sharp(Pictures):
             env = dict(os.environ, LIVEWIN_CARD='1', LIVEWIN_FIT='%dx%d' % fit)
             if desk.hyprland():
                 env['LIVEWIN_HEX'] = '1'
-            self.proc = subprocess.Popen([str(LIVE), self.path, '1', '30', *('%d:%dx%d' % (i, *windows[i]) for i in self.ids)], stdin=subprocess.PIPE,
+            self.proc = subprocess.Popen([str(LIVE), self.path, '1', '6', *('%d:%dx%d' % (i, *windows[i]) for i in self.ids)], stdin=subprocess.PIPE,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         except OSError:
             self.proc = None
 
-    def look(self):
+    def look(self, only_missing=False):
         """Take what is new, one in a frame. True if there was something."""
         if self.proc is None:
             return False
@@ -139,8 +156,11 @@ class Sharp(Pictures):
                     self.mem = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
             except OSError:
                 return False
-        for i in sorted(range(len(self.ids)), key=lambda i: self.marks.get(self.ids[i], 0)):       # who has waited longest
+        order = sorted(range(len(self.ids)), key=lambda i: (self.ids[i] in self.seen, self.marks.get(self.ids[i], 0), i))
+        for i in order:
             at, window = i * self.slot, self.ids[i]
+            if only_missing and window in self.seen:
+                continue
             head = memoryview(self.mem)[at:at + 16].cast('I')
             seq, w, h = head[0], head[1], head[2]
             if not seq or seq & 1 or self.marks.get(window) == seq or not 0 < w * h * 4 <= self.slot - 16:
@@ -190,13 +210,15 @@ class Switch:
         self.cards, self.at, self.stay, self.up, self.leaving = [], 0, False, False, False
         self.k, self.pos, self.lent = Sp(0, 300, 32), Sp(0, 260, 29), 0
         self.timer = self.watch = self.forget = 0
-        self.shown = self.took = self.odd = False
-        self.known, self.shades, self.fresh = set(), {}, 0.0
-        self.start, self.moved, self.sum, self.style = None, False, 0.0, style()
+        self.shown = self.took = self.odd = self.more_bake = False
+        self.known, self.shades, self.flats, self.fresh, self.glass_told = set(), {}, {}, 0.0, None
+        self.start, self.moved, self.sum = None, False, 0.0
+        self.styles = (style_of('mod'), style_of('alt'))
+        self.key, self.style = 'mod', self.styles[0] if self.styles[0] != 'niri' else self.styles[1]
         self.pics = Sharp()                                # they are kept for a while: the next time they are there at once
         self.size, self.scale = (1755, 1097), 1.75
         self.build()
-        keys(self.style != 'niri')
+        keys(self.styles[0] != 'niri', self.styles[1] != 'niri')
         self.ear = kit.Listener('switch', self.heard)
         GLib.timeout_add(700, self.look)
         GLib.timeout_add(1500, self.warm)
@@ -226,11 +248,11 @@ class Switch:
 
     def look(self):
         """Has another one been chosen in the settings?"""
-        now = style()
-        if now != self.style and not self.up:
-            self.style = now
-            keys(now != 'niri')
-        if now == 'niri' and not self.up:
+        want = (style_of('mod'), style_of('alt'))
+        if want != self.styles and not self.up:
+            self.styles = want
+            keys(want[0] != 'niri', want[1] != 'niri')
+        if want == ('niri', 'niri') and not self.up:
             self.app.quit()
             return False
         return True
@@ -256,13 +278,17 @@ class Switch:
     # ------------------------------------------------------------------ what it is told
     def heard(self, m):
         way = -1 if m.get('go') == 'prev' else 1
+        which = 'alt' if m.get('key') == 'alt' else 'mod'
         if m.get('go') == 'end':
             return self.finish(bool(m.get('take')))
         if self.up and not self.leaving:
-            return self.choose(self.at + way)
-        self.open(way, m.get('same') is True, m.get('stay') is True)
+            if m.get('stay') is True and which != self.key:
+                self.gone()
+            else:
+                return self.choose(self.at + way)
+        self.open(way, m.get('same') is True, m.get('stay') is True, which)
 
-    def open(self, way, same, stay):
+    def open(self, way, same, stay, which='mod'):
         windows = niri('Windows', .6) or []
         spaces = {w['id']: w for w in niri('Workspaces', .6) or []}
         def used(v):
@@ -271,7 +297,7 @@ class Switch:
         windows.sort(key=used, reverse=True)
         here = bool(windows) and windows[0].get('is_focused') is True
         front = next((i for i, w in spaces.items() if w.get('is_focused')), None)
-        if kit.option('switch.scope', 'all') == 'workspace':
+        if scope_of(which) == 'workspace':
             windows = [v for v in windows if v.get('workspace_id') == front]
         if same and here:
             windows = [v for v in windows if v.get('app_id') == windows[0].get('app_id')]
@@ -279,8 +305,17 @@ class Switch:
             return
         if self.settings.changed():
             self.settings.load()
-        self.style = self.style if style() == 'niri' else style()
+        chosen = style_of(which)
+        if chosen == 'niri':
+            return
+        self.key, self.style = which, chosen
         self.cards = [Card(v, spaces.get(v.get('workspace_id'), {}).get('idx')) for v in windows]
+        alive_ids = {card.id for card in self.cards}
+        self.pics.forget(alive_ids)
+        for wid in [k for k in self.flats if k not in alive_ids]:
+            del self.flats[wid]
+        for card in self.cards:
+            card.flat = self.flats.get(card.id)
         n = len(self.cards)
         self.at = (1 if here else 0) if way > 0 else n - 1
         self.at %= n
@@ -310,6 +345,8 @@ class Switch:
         self.win.present()
         self.reach(True)
         self.began = time.monotonic()
+        self.more_bake = False
+        self.frames.wake()
         self.timer = self.timer or GLib.timeout_add(1 if stay else WAIT, self.show)
         self.watch = self.watch or GLib.timeout_add(40, self.guard)
 
@@ -318,10 +355,10 @@ class Switch:
         sw, sh = self.size
         if self.style == 'flip':
             h = 470 * min(sh / 1097, sw / 1755)
-            w = 2.4 * h
+            w = 1.75 * h
         elif self.style == 'strip':
             h = self.row(sw)[0] * (1 + GROW)
-            w = 2.4 * h
+            w = 2.0 * h
         else:
             _n, _w, h, w, h2 = self.panel(sw, sh)
             h = h2
@@ -442,17 +479,17 @@ class Switch:
     def gone(self):
         if self.lens and self.lent:
             P.glass().lens_unset(self.lens)
-        self.lent = 0
+        self.lent, self.glass_told, self.more_bake = 0, None, False
         self.up = self.leaving = False
         self.k.k, self.k.c = 300, 32
         self.win.set_visible(False)
-        self.forget = self.forget or GLib.timeout_add_seconds(45, self.empty)
+        self.forget = self.forget or GLib.timeout_add_seconds(600, self.empty)
 
     def empty(self):
         self.forget = 0
         self.pics.seen.clear()
+        self.flats.clear()
         self.cards = []
-        self.shades.clear()
         return False
 
     # ------------------------------------------------------------------ frames
@@ -463,34 +500,39 @@ class Switch:
         busy = self.pos.step(dt, .002) or busy
         for card in self.cards:
             busy = card.on.step(dt, .003) or busy
-        fresh = not self.leaving and self.pics.look()
+        still = self.shown and abs(self.pos.t - self.pos.x) < .03 and self.k.x > .98
+        fresh = not self.leaving and self.pics.look(only_missing=not still)
         if self.leaving and self.k.x < .012:
             self.gone()
             return False
-        if busy or fresh:
+        if self.shown and (busy or fresh or self.more_bake):
             self.field.queue_draw()
         return True
 
     # ------------------------------------------------------------------ drawing
     @property
     def light(self):
-        return self.settings.glass == 'light'
+        return self.settings.glass in ('light', 'white') or (self.settings.glass == 'material' and not getattr(self.settings, 'bar_dark', True))
 
     def glass(self, x, y, w, h, r, alpha, kind=None, smoke=None):
         """A body of the glass the bar is made of. False: it has to be painted."""
         kind = kind or self.settings.glass
         surface = self.win.get_surface()
-        if surface is None or not P.melts() or kind not in P.MELTING or kind == 'black':
+        if surface is None or not P.melts() or kind not in P.MELTING or kind in ('black', 'white'):
             return False
         lib = P.glass()
         self.lens = self.lens or lib.lens_new()
         light, dark, edge, tune = P.clay(kind)
-        if not lib.lens_set(self.lens, hash(surface), (c.c_double * 13)(x, y, w, h, r, clamp(alpha), light, dark if smoke is None else smoke, 1, edge, 0, 0, 0),
+        a = 1.0 if alpha >= .995 else round(clamp(alpha), 3)
+        what = (round(x, 1), round(y, 1), round(w, 1), round(h, 1), round(r, 1), a, light, dark if smoke is None else smoke, 1, edge, 0, 0, 0)
+        if self.lent and what == self.glass_told:
+            return True
+        if not lib.lens_set(self.lens, hash(surface), (c.c_double * 13)(*what),
                             0.0, 1, int(not self.lent)):
             return False
         if not self.lent:
             lib.lens_tune(self.lens, (c.c_double * 8)(*tune))
-        self.lent = 1
+        self.lent, self.glass_told = 1, what
         return True
 
     def body(self, snap, x, y, w, h, r, alpha):
@@ -498,9 +540,9 @@ class Switch:
         shape = rounded(x, y, w, h, r)
         snap.append_outset_shadow(shape, rgba('#000000', round(.42 * alpha, 3)), 0, 16, 0, 44)
         if not self.glass(x, y, w, h, r, alpha):
-            black = self.settings.glass == 'black'
+            solid = self.settings.glass in ('black', 'white', 'material')
             snap.push_rounded_clip(shape)
-            snap.append_color(rgba(self.settings.colors['surface'] if black else '#f7f8fc' if self.light else '#15161c', round((1 if black else .93) * alpha, 3)), rect(x, y, w, h))
+            snap.append_color(rgba(self.settings.colors['surface'] if solid else '#f7f8fc' if self.light else '#15161c', round((1 if solid else .93) * alpha, 3)), rect(x, y, w, h))
             snap.pop()
         snap.append_border(shape, [1] * 4, [rgba('#ffffff', round((.7 if self.light else .13) * alpha, 3))] * 4)
 
@@ -630,8 +672,9 @@ class Switch:
         shade: the same shape in black, for the darkness further back."""
         u = h / 470
         r = 21 * u
+        sc = self.scale * .25 if shade else self.scale
         snap = Gtk.Snapshot()
-        snap.scale(self.scale, self.scale)
+        snap.scale(sc, sc)
         snap.translate(point(m, m))
 
         def face():
@@ -653,26 +696,31 @@ class Switch:
         face()
         if not shade:
             snap.append_border(rounded(0, 0, w, h, r), [1] * 4, [rgba('#ffffff', .16)] * 4)
-        size = rect(0, 0, round((w + 2 * m) * self.scale), round((h + floor + 2 * m) * self.scale))
+        size = rect(0, 0, max(1, round((w + 2 * m) * sc)), max(1, round((h + floor + 2 * m) * sc)))
         return self.win.get_renderer().render_texture(snap.to_node(), size)
 
     def bake(self, rows, u):
         """At most one of them in a frame, the nearest first. While they move, only what is not there yet."""
         now = time.monotonic()
-        still = abs(self.pos.t - self.pos.x) < .02 and self.k.x > .98 and now - self.fresh > .06
+        still = abs(self.pos.t - self.pos.x) < .02 and self.k.x > .98 and now - self.fresh > .18
+        self.more_bake = False
         for _a, _d, seen, card in sorted(rows, key=lambda r: r[0]):
             if seen <= .01:
                 continue
             place = self.place(card, u)
-            if card.flat is None or card.flat[0] != place:
-                if place not in self.shades:
+            key = (place, self.scale)
+            if card.flat is None or card.flat[0] != key:
+                if key not in self.shades:
                     if len(self.shades) > 24:
                         self.shades.clear()
-                    self.shades[place] = self.baked(card, *place, True)
-                card.flat = place, self.pics.seen.get(card.id), self.baked(card, *place)
+                    self.shades[key] = self.baked(card, *place, True)
+                card.flat = self.flats[card.id] = key, self.pics.seen.get(card.id), self.baked(card, *place)
+                self.more_bake = True
                 return
             if (still or card.flat[1] is None) and card.flat[1] is not self.pics.seen.get(card.id):
-                card.flat, self.fresh = (place, self.pics.seen.get(card.id), self.baked(card, *place)), now
+                card.flat = self.flats[card.id] = key, self.pics.seen.get(card.id), self.baked(card, *place)
+                self.fresh = now
+                self.more_bake = True
                 return
 
     def draw_flip(self, snap, k, sw, sh):
@@ -818,7 +866,7 @@ class Switch:
 
 
 if __name__ == '__main__':
-    if style() == 'niri':
-        keys(False)
+    if style_of('mod') == 'niri' and style_of('alt') == 'niri':
+        keys(False, False)
     else:
         kit.run_app('switch', Switch)

@@ -45,8 +45,15 @@ def rule(floating):
         niri('msg', 'action', 'load-config-file')
         return
     old = RULE.read_text() if RULE.exists() else None
-    new = ('// Written by "archipel float".\nwindow-rule {\n    open-floating %s\n    background-effect { xray %s; }\n}\n'
-           % (('true', 'false') if floating else ('false', 'true')))
+    if floating:
+        new = ('// Written by "archipel float".\n'
+               'window-rule {\n    open-floating true\n    background-effect { xray false; }\n}\n')
+    else:
+        # Floating windows can stack over other windows, so keep xray off for them even in tiling mode.
+        new = ('// Written by "archipel float".\n'
+               'window-rule {\n    open-floating false\n}\n'
+               'window-rule {\n    match is-floating=true\n    background-effect { xray false; }\n}\n'
+               'window-rule {\n    match is-floating=false\n    background-effect { xray true; }\n}\n')
     if new == old:
         return
     tmp = RULE.with_suffix('.kdl.tmp')

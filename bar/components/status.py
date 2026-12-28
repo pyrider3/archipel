@@ -21,7 +21,7 @@ class Status(CanvasComponent):
 
     def push(self):
         c = self.bar.settings.plain                                     # this one goes on to all the islands
-        self.send(accent=c['accent'], text=c['text'], surface=c['surface'], bg=c['bg'], style=self.opts.get('icon_style', 'line'))
+        self.send(accent=c['accent'], text=c['text'], bar_text=self.colors['text'], surface=c['surface'], bg=c['bg'], style=self.opts.get('icon_style', 'line'))
 
     def changed(self):
         super().changed()

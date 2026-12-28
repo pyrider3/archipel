@@ -454,7 +454,7 @@ class Capsule:
         c = cairo.Context(surface)
         c.scale(SCALE, SCALE)
         accent = rgba(self.input.get('accent'), 1)
-        text = rgba(self.input.get('text'), 1, (.91, .91, .9))
+        text = rgba(self.input.get('bar_text') or self.input.get('text'), 1, (.91, .91, .9))
         surf = rgba(self.input.get('surface'), .57, (.1, .1, .12))
         # No body of our own: the bar draws its capsule (same fill/opacity as the other widgets).
         # We only clip to the capsule shape so the focus pill stays inside it.

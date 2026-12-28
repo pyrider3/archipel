@@ -233,7 +233,7 @@ class Clock:
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, dots(cw), dots(H))
         c = cairo.Context(surf)
         c.scale(SCALE, SCALE)
-        text = rgb(self.theme.get('text'), (.96, .96, .96))
+        text = rgb(self.theme.get('bar_text') or self.theme.get('text'), (.96, .96, .96))
         cute.on_light = max(text) < .5                             # dark figures: the capsule is light
         n = time.localtime()
         hour = n.tm_hour + n.tm_min / 60

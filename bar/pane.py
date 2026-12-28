@@ -46,7 +46,7 @@ def glass():
     return _lib['lib']
 
 
-MELTING = ('light', 'dark', 'black')                       # what niri can melt together (settings.glass)
+MELTING = ('light', 'dark', 'black', 'white')              # what niri can melt together (settings.glass)
 
 
 # how much a body hides that no compositor makes glass of: less where at least the frost behind it is (umbriel/archipel.toml, hyprland/archipel.lua)
@@ -55,10 +55,12 @@ VEIL = .62 if desk.foreign() and desk.ruled() else .88
 
 def clay(kind):
     """What such a body is made of: (light?, how much of what is behind it is hidden, light on its edge, its character).
-    black hides everything and bends nothing. niri's black is a very dark grey: the bar and the islands lay their own over it,
+    black/white hide everything and bend nothing: the bar and the islands lay their own colour over them,
     so that only the necks between them are of niri's."""
     if kind == 'black':
         return 0.0, 1.0, 0.0, (0.0, 0.0, 1.0, 1.0, 0.0, 0.0, .87, .8)
+    if kind == 'white':
+        return 1.0, 1.0, 0.0, (0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, .8)
     light = kind == 'light'
     return float(light), .72, 1.0 if light else .55, (17.0, 17.0, 6.5, 6.5, 0.0, 0.0, .87, .8)
 

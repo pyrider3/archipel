@@ -219,7 +219,12 @@ def render_lua(state, prefs, usual):
     if 'inactive' in prefs:
         _set_nested(cfg, 'decoration.inactive_opacity', round(int(prefs['inactive']) / 100.0, 3))
     if 'frost' in prefs and prefs['frost'] in ('all', 'none'):
-        _set_nested(cfg, 'decoration.blur.enabled', prefs['frost'] == 'all')
+        if prefs['frost'] == 'none' and g('term_frost') == 'blur':
+            _set_nested(cfg, 'decoration.blur.enabled', True)
+        else:
+            _set_nested(cfg, 'decoration.blur.enabled', prefs['frost'] == 'all')
+    elif g('term_frost') == 'blur':
+        _set_nested(cfg, 'decoration.blur.enabled', True)
     if 'passes' in prefs:
         _set_nested(cfg, 'decoration.blur.passes', max(1, int(prefs['passes'])))
     if 'offset' in prefs:
@@ -273,7 +278,13 @@ def render_lua(state, prefs, usual):
                 spec['transform'] = int(mspec['transform'])
         lines.append('hl.monitor(%s)' % _lua_val(spec))
 
-    # 5. Window rules (floating opacity + per-app rules)
+    # 5. Window rules (floating opacity, terminal blur, and per-app rules)
+    term_re = r'^(kitty|Alacritty|alacritty|foot|footclient|org\.codeberg\.dnkl\.foot|org\.wezfurlong\.wezterm|wezterm|com\.mitchellh\.ghostty|ghostty|rio|org\.gnome\.Console|kgx|konsole|org\.kde\.konsole)$'
+    if g('frost') == 'none' and g('term_frost') == 'blur':
+        lines.append('hl.window_rule({ name = "archipel-frost-none", match = { class = ".*" }, no_blur = true })')
+    if g('term_frost') in ('blur', 'clear'):
+        lines.append('hl.window_rule({ name = "archipel-term-frost", match = { class = %s }, no_blur = %s })'
+                     % (_lua_str(term_re), 'true' if g('term_frost') == 'clear' else 'false'))
     if g('float'):
         op = round(int(g('float')) / 100.0, 3)
         lines.append('hl.window_rule({ name = "archipel-float-opacity", match = { float = true }, opacity = %s })'
@@ -345,7 +356,15 @@ def render_conf(state, prefs, usual):
     if 'inactive' in prefs:
         lines.append('decoration:inactive_opacity = %.3f' % (int(prefs['inactive']) / 100.0))
     if 'frost' in prefs and prefs['frost'] in ('all', 'none'):
-        lines.append('decoration:blur:enabled = %s' % ('true' if prefs['frost'] == 'all' else 'false'))
+        if prefs['frost'] == 'none' and g('term_frost') == 'blur':
+            lines.append('decoration:blur:enabled = true')
+            lines.append('windowrulev2 = noblur, class:.*')
+        else:
+            lines.append('decoration:blur:enabled = %s' % ('true' if prefs['frost'] == 'all' else 'false'))
+    if g('term_frost') == 'clear':
+        lines.append(r'windowrulev2 = noblur, class:^(kitty|Alacritty|alacritty|foot|footclient|org\.codeberg\.dnkl\.foot|org\.wezfurlong\.wezterm|wezterm|com\.mitchellh\.ghostty|ghostty|rio|org\.gnome\.Console|kgx|konsole|org\.kde\.konsole)$')
+    elif g('term_frost') == 'blur':
+        lines.append(r'windowrulev2 = unset, noblur, class:^(kitty|Alacritty|alacritty|foot|footclient|org\.codeberg\.dnkl\.foot|org\.wezfurlong\.wezterm|wezterm|com\.mitchellh\.ghostty|ghostty|rio|org\.gnome\.Console|kgx|konsole|org\.kde\.konsole)$')
     if 'passes' in prefs:
         lines.append('decoration:blur:passes = %d' % max(1, int(prefs['passes'])))
     if 'offset' in prefs:

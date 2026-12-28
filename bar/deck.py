@@ -194,7 +194,7 @@ class Deck:
     # --- colours
     @property
     def light(self):
-        return self.bar.settings.glass == 'light'
+        return self.bar.settings.glass in ('light', 'white') or (self.bar.settings.glass == 'material' and not self.bar.settings.bar_dark)
 
     @property
     def ink(self):
@@ -908,13 +908,13 @@ class Field(Gtk.Widget):
         surface = s.top.get_surface()
         scale = (surface.get_scale() if surface else 1.0) * bar.k
         boxes = d.boxes()
-        black = bar.settings.glass == 'black'
-        if not s.glass(boxes) or black:
+        solid = bar.settings.glass in ('black', 'white', 'material')
+        if not s.glass(boxes) or solid:
             snap.save()
             self.go(snap, bar, d, scale)
             for x, y, w, h, r, _m in d.shapes(boxes):
                 snap.push_rounded_clip(rounded(x, y, w, h, r))
-                snap.append_color(rgba(bar.settings.colors['surface']) if black else rgba('#f7f8fc' if d.light else '#15161c', P.VEIL + .05), rect(x, y, w, h))
+                snap.append_color(rgba(bar.settings.colors['surface']) if solid else rgba('#f7f8fc' if d.light else '#15161c', P.VEIL + .05), rect(x, y, w, h))
                 snap.pop()
             snap.restore()
         snap.save()

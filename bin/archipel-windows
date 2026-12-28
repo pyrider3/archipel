@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -IS
-"""archipel-windows next|prev [same]: what Mod+Tab starts. As little as possible, so that it is quick."""
+"""archipel-windows next|prev [mod|alt] [same] [stay]: what Mod+Tab / Alt+Tab start. As little as possible, so that it is quick."""
 import os
 import sys
 import _socket
@@ -8,7 +8,12 @@ try:
     s = _socket.socket(_socket.AF_UNIX)
     s.settimeout(.5)
     s.connect(os.environ.get('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid()) + '/archipel/switch.sock')
-    s.sendall(('{"go": "%s", "same": %s, "stay": %s}\n' % ('prev' if 'prev' in sys.argv else 'next', 'true' if 'same' in sys.argv else 'false',
-                                                       'true' if 'stay' in sys.argv else 'false')).encode())
+    key = 'alt' if 'alt' in sys.argv else 'mod'
+    s.sendall(('{"go": "%s", "same": %s, "stay": %s, "key": "%s"}\n' % (
+        'prev' if 'prev' in sys.argv else 'next',
+        'true' if 'same' in sys.argv else 'false',
+        'true' if 'stay' in sys.argv else 'false',
+        key,
+    )).encode())
 except OSError:                                            # it is not there: at least the window before this one
     os.execvp('niri', ['niri', 'msg', 'action', 'focus-window-previous'])
