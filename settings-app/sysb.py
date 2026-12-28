@@ -11,9 +11,20 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parents[1] / 'islands/kit'))
+import desk  # noqa: E402
+
+desk.adopt()
+UMBRIEL = desk.umbriel()
+HYPRLAND = desk.hyprland()
+if UMBRIEL:
+    import umb
+elif HYPRLAND:
+    import hypr
 HOME = Path.home()
 UID = os.getuid()
 
@@ -33,7 +44,7 @@ def ok(cmd, timeout=8):
 def spawn(cmd):
     """Start a program detached from the settings window (through systemd-run so it outlives it)."""
     try:
-        subprocess.Popen(['systemd-run', '--user', '--quiet', '--collect', '--'] + list(cmd),
+        subprocess.Popen(['systemd-run', '--user', '--quiet', '--collect', *desk.along(), '--'] + list(cmd),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return True
     except OSError:
@@ -420,6 +431,8 @@ def audio_app_volume(index, pct):
 
 # ================================================================== KDL editing (niri config.kdl, in place)
 NIRI_CFG = HOME / '.config/niri/config.kdl'
+UMBRIEL_OFF = HOME / '.config/archipel/umbriel-startup-off.json'
+HYPR_OFF = HOME / '.config/archipel/hypr-startup-off.json'
 BACKUPS = HOME / '.local/state/archipel/backups'
 _backed = set()
 
@@ -469,6 +482,10 @@ def _find_block(lines, path, start=0, end=None):
 
 def kdl_get(path, prop):
     """Value of a direct child property: True for a bare flag, the argument string, or None if absent."""
+    if UMBRIEL:
+        return umb.kdl_get(path, prop)
+    if HYPRLAND:
+        return hypr.kdl_get(path, prop)
     try:
         lines = NIRI_CFG.read_text().splitlines()
     except OSError:
@@ -489,6 +506,13 @@ def kdl_get(path, prop):
 def kdl_set(path, prop, value, create_parent=None):
     """Set (value str), add a bare flag (True) or remove (None/False) a direct child property, then validate.
     The edit is rolled back if niri rejects the config. niri reloads the file on its own."""
+    if UMBRIEL:
+        _backup(umb.CFG)
+        return umb.kdl_set(path, prop, value)
+    if HYPRLAND:
+        if hypr.cfg_path().exists():
+            _backup(hypr.cfg_path())
+        return hypr.kdl_set(path, prop, value)
     try:
         old = NIRI_CFG.read_text()
     except OSError:
@@ -875,6 +899,10 @@ def autostart_add(did):
 
 def niri_startup():
     """spawn-at-startup lines in config.kdl: [{line_no, cmd, enabled}] (disabled ones are /- slashdashed)."""
+    if UMBRIEL:
+        return umb.startup(_umbriel_off())
+    if HYPRLAND:
+        return hypr.startup(_hypr_off())
     try:
         lines = NIRI_CFG.read_text().splitlines()
     except OSError:
@@ -889,7 +917,35 @@ def niri_startup():
     return res
 
 
+def _umbriel_off():
+    try:
+        return json.loads(UMBRIEL_OFF.read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def _hypr_off():
+    try:
+        return json.loads(HYPR_OFF.read_text())
+    except (OSError, ValueError):
+        return []
+
+
 def niri_startup_set(raw, on):
+    if UMBRIEL:
+        _backup(umb.CFG)
+        if not umb.startup_set(raw, on):
+            return False
+        UMBRIEL_OFF.write_text(json.dumps([c for c in _umbriel_off() if c != raw] + [raw] * (not on), ensure_ascii=False))
+        return True
+    if HYPRLAND:
+        if hypr.cfg_path().exists():
+            _backup(hypr.cfg_path())
+        if not hypr.startup_set(raw, on):
+            return False
+        HYPR_OFF.parent.mkdir(parents=True, exist_ok=True)
+        HYPR_OFF.write_text(json.dumps([c for c in _hypr_off() if c != raw] + [raw] * (not on), ensure_ascii=False))
+        return True
     try:
         old = NIRI_CFG.read_text()
     except OSError:

@@ -1,0 +1,5 @@
+#!/bin/sh
+# with-niri CMD…: run it so that `niri msg` in it reaches archipel's Hyprland bridge.
+tag=$(python3 -c 'import hashlib, os; print(hashlib.sha1(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE","0").encode()).hexdigest()[:12])')
+NIRI_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/archipel/niri-hypr-${tag}.sock"; export NIRI_SOCKET
+exec "$@"

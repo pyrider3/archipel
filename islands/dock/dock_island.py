@@ -3,7 +3,8 @@
 
 It hides below the edge and comes up when the pointer touches it, or while the workspace is empty; dock.mode "always"
 keeps it there and leaves it room. Left click: focus the window, the next one, or start the program; middle: another
-window; right: a menu. Settings: dock.enabled, dock.mode, dock.size, dock.pinned (desktop file names).
+window; right: a menu. Settings: dock.enabled, dock.mode, dock.scope ("workspace": only what is open on
+the workspace in front, besides the pinned programs), dock.size, dock.pinned (desktop file names).
 """
 import json
 import math
@@ -86,6 +87,12 @@ class Niri:
         return bool(seen) and not any(w.get('workspace_id') in seen for w in self.windows.values())
 
 
+    def shown_on(self, output, here):
+        """The windows to show: all, or those of the workspace that is in front on this monitor."""
+        at = {i for i, w in self.spaces.items() if w.get('is_active') and w.get('output') == output}
+        return [w for w in self.windows.values() if not here or not at or w.get('workspace_id') in at]
+
+
 _info = {}
 
 
@@ -139,7 +146,7 @@ class Icon:
 class Dock:
     def __init__(self, app):
         self.app, self.icons = app, []
-        self.win = kit.layer(app, 'dock-island', 'bl', 'TOP')
+        self.win = kit.layer(app, 'dock-island', 'blr', 'TOP')
         self.da = Gtk.DrawingArea()
         self.da.set_draw_func(self.draw)
         self.win.set_child(self.da)
@@ -165,8 +172,16 @@ class Dock:
         self.niri = Niri(self.refresh)
         self.refresh()
         GLib.timeout_add(3000, self.look)
+        GLib.timeout_add(300, self.wanted)
 
     # ------------------------------------------------------------------- state
+    def wanted(self):
+        """Switched off: go at once."""
+        if kit.option('dock.enabled', False):
+            return True
+        self.app.quit()
+        return False
+
     def look(self):
         if not kit.option('dock.enabled', False):
             self.app.quit()
@@ -214,7 +229,8 @@ class Dock:
     def refresh(self):
         pinned = [p for p in kit.option('dock.pinned', USUAL) if isinstance(p, str)]
         groups, order = {}, []
-        for w in sorted(self.niri.windows.values(), key=lambda w: w['id']) if hasattr(self, 'niri') else []:
+        here = kit.option('dock.scope', 'all') == 'workspace'
+        for w in sorted(self.niri.shown_on(self.screen[0], here), key=lambda w: w['id']) if hasattr(self, 'niri') else []:
             app = w.get('app_id') or ''
             if not app:
                 continue

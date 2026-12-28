@@ -7,6 +7,10 @@ import time
 import traceback
 from pathlib import Path
 
+import desk
+
+desk.adopt()
+
 ROOT = Path(__file__).resolve().parents[2]
 _LAYER = '/usr/lib/libgtk4-layer-shell.so'
 

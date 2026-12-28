@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 import sys as _sys
 _sys.path.append(str(Path(__file__).resolve().parents[1] / 'islands/kit'))
+import desk  # noqa: E402
 from live import vol  # noqa: E402
 
 import cairo
@@ -1148,6 +1149,8 @@ _live = {'gen': 0, 'wins': (), 'mem': None}
 
 def _whole():
     """Do the islands stay out of screen captures?"""
+    if desk.foreign():
+        return desk.ruled()
     rules = Path.home() / '.config/niri'
     try:
         text = (rules / 'archipel.kdl').read_text()

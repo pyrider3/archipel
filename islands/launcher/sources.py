@@ -16,6 +16,7 @@ from urllib.parse import quote
 from gi.repository import Gio, GLib
 
 import clips
+import desk
 import emoji
 import files
 import kit
@@ -72,7 +73,7 @@ class Hit:
 def start(argv):
     """In a unit of its own, so that it neither ends with the launcher nor counts as part of it."""
     if shutil.which('systemd-run'):
-        argv = ['systemd-run', '--user', '--quiet', '--collect', '--property=ExitType=cgroup', '--', *argv]
+        argv = ['systemd-run', '--user', '--quiet', '--collect', '--property=ExitType=cgroup', *desk.along(), '--', *argv]
     try:
         subprocess.Popen([str(a) for a in argv], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)

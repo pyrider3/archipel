@@ -18,6 +18,7 @@ for _p in ('islands/frame', 'islands/cyber-ruler'):
     if str(HERE.parent / _p) not in sys.path:
         sys.path.append(str(HERE.parent / _p))
 import facts  # noqa: E402
+import desk  # noqa: E402
 from live import Bus, input_method, niri, on_change, vol  # noqa: E402
 
 MPRIS, PLAYER = 'org.mpris.MediaPlayer2', 'org.mpris.MediaPlayer2.Player'
@@ -150,6 +151,7 @@ class News(facts.Facts):
             except (OSError, ValueError, KeyError):
                 pass
             time.sleep(2)
+            desk.adopt()                                   # Umbriel only: is the bridge gone?
 
     def niri_says(self, e):
         name, v = next(iter(e.items()))

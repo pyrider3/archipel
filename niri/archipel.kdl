@@ -25,3 +25,5 @@ layer-rule {
 include optional=true "archipel-hide.kdl"
 // Is there only for the moment in which archipel-screenshot takes its picture (islands/kit/capture.py).
 include optional=true "archipel-shot.kdl"
+// The keys of its window switcher, unless niri's own is chosen (islands/switch).
+include optional=true "archipel-switch.kdl"

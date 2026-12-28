@@ -5,11 +5,22 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / 'islands/kit'))
+import desk  # noqa: E402
+
+desk.adopt()
+UMBRIEL = desk.umbriel()
+HYPRLAND = desk.hyprland()
+if UMBRIEL:
+    import umb
+elif HYPRLAND:
+    import hypr
 HOUSE = HOME / '.config/archipel'
 STATE = HOME / '.local/state/archipel'
 BACKUPS = STATE / 'backups'
@@ -339,7 +350,7 @@ def we_apply(wid, output='eDP-1'):
 NIRI_DIR = HOME / '.config/niri'
 NIRI_CFG = NIRI_DIR / 'config.kdl'
 NIRI_APP = NIRI_DIR / 'desk-appearance.kdl'
-NIRI_PREFS = HOUSE / 'niri-appearance.json'
+NIRI_PREFS = HOUSE / ('umbriel-appearance.json' if UMBRIEL else 'hypr-appearance.json' if HYPRLAND else 'niri-appearance.json')      # what is set in one leaves the other alone
 NIRI_INCLUDE = 'include optional=true "desk-appearance.kdl"'
 NIRI_DEFAULTS = {'gaps': 10, 'ring': 1, 'shadow': False, 'softness': 50, 'spread': 0, 'radius_on': False, 'radius': 12,
                  'passes': 4, 'offset': 5, 'noise': 15, 'saturation': 125, 'slowdown': 100,
@@ -406,6 +417,10 @@ def _kdl(path, seen=(), deep=True):
 
 def niri_found():
     """What niri's own configuration says about the things in NIRI_FOUND."""
+    if UMBRIEL:
+        return umb.found()
+    if HYPRLAND:
+        return hypr.found()
     out = dict(edge='off', edge_width=40, edge_color='#7fc8ff', edge_dim='#505050', width='50', center='never', single=False, side=0, updown=0,
                csd=False, follow=False, warp=False, corner=True, back=False)
     on = {'focus-ring': True, 'border': False}
@@ -464,13 +479,14 @@ _found = [None, None]
 
 
 def niri_get(key):
-    if key in NIRI_DEFAULTS:
+    if key in NIRI_DEFAULTS and not (UMBRIEL and key in umb.SAID) and not (HYPRLAND and key in hypr.SAID):
         return json_get(NIRI_PREFS, key, NIRI_DEFAULTS[key])
     v = json_get(NIRI_PREFS, key, None)
     if v is not None:
         return v
     try:
-        stamp = [p.stat().st_mtime_ns for p in sorted(NIRI_DIR.glob('*.kdl')) if p != NIRI_APP]
+        src = [umb.CFG] if UMBRIEL else ([hypr.cfg_path(), hypr.LOOK_LUA] if HYPRLAND else sorted(NIRI_DIR.glob('*.kdl')))
+        stamp = [p.stat().st_mtime_ns for p in src if p != NIRI_APP and p.exists()]
     except OSError:
         stamp = []
     if _found[0] != stamp:
@@ -662,8 +678,13 @@ def niri_bind_delete(combo):
 
 def niri_binds_all():
     """Read all keybinds from niri config.kdl + includes (plus our custom overrides)."""
-    seen = {}
-    for name, _args, _props, inner in _kdl(NIRI_CFG, deep=True):
+    if UMBRIEL:
+        seen = {k: dict(combo=k, title='', action=what, custom=False) for k, what in umb.binds()}
+    elif HYPRLAND:
+        seen = {k: dict(combo=k, title='', action=what, custom=False) for k, what in hypr.binds()}
+    else:
+        seen = {}
+    for name, _args, _props, inner in _kdl(NIRI_CFG, deep=True) if not (UMBRIEL or HYPRLAND) else ():
         if name != 'binds':
             continue
         for bname, _ba, bprops, binner in inner:
@@ -783,8 +804,52 @@ def niri_set(key, value):
     return niri_set_many({key: value})
 
 
+def _umbriel_set_many(values):
+    prefs = _read_dict(NIRI_PREFS)
+    old = json.loads(json.dumps(prefs))
+    prefs = json.loads(json.dumps({k: v for k, v in dict(prefs, **values).items() if v is not None}))
+    usual = dict(NIRI_DEFAULTS, **{k: v for k, v in umb.found().items() if k not in prefs})
+    changes, was = [], prefs.setdefault('was', {})
+    for path, v in umb.values(prefs, values, usual):       # what stood in config.toml before comes back when it is forgotten here
+        name = '.'.join(path)
+        if v is None:
+            v = was.pop(name, None)
+        else:
+            was.setdefault(name, umb.value(path))
+        changes.append((path, v))
+    if 'binds' in values:
+        changes += umb.key_changes(prefs.get('binds') or {}, old.get('binds') or {})
+    snapshot(umb.CFG)
+    if not umb.store(changes, umb.rules(prefs, usual)):
+        return False
+    NIRI_PREFS.parent.mkdir(parents=True, exist_ok=True)
+    tmp = NIRI_PREFS.with_name(NIRI_PREFS.name + '.tmp')
+    tmp.write_text(json.dumps(prefs, ensure_ascii=False))
+    os.replace(tmp, NIRI_PREFS)
+    return True
+
+
+def _hypr_set_many(values):
+    prefs = _read_dict(NIRI_PREFS)
+    prefs = json.loads(json.dumps({k: v for k, v in dict(prefs, **values).items() if v is not None}))
+    usual = dict(NIRI_DEFAULTS, **{k: v for k, v in hypr.found().items() if k not in prefs})
+    if hypr.cfg_path().exists():
+        snapshot(hypr.cfg_path())
+    if not hypr.store(prefs, usual):
+        return False
+    NIRI_PREFS.parent.mkdir(parents=True, exist_ok=True)
+    tmp = NIRI_PREFS.with_name(NIRI_PREFS.name + '.tmp')
+    tmp.write_text(json.dumps(prefs, ensure_ascii=False))
+    os.replace(tmp, NIRI_PREFS)
+    return True
+
+
 def niri_set_many(values):
     """Store the values (None: forget it), write desk-appearance.kdl anew, have niri check it; roll everything back on failure."""
+    if UMBRIEL:
+        return _umbriel_set_many(values)
+    if HYPRLAND:
+        return _hypr_set_many(values)
     old_prefs = NIRI_PREFS.read_bytes() if NIRI_PREFS.exists() else None
     old_kdl = NIRI_APP.read_bytes() if NIRI_APP.exists() else None
     old_cfg = NIRI_CFG.read_bytes()
@@ -822,6 +887,8 @@ ANIM_LABELS = {'gentle': '柔和', 'pop-drop': '弹性', 'trial-original': '原�
 
 def niri_presets():
     """Preset name -> file, from every *.kdl next to active.kdl (so users can drop in their own)."""
+    if UMBRIEL or HYPRLAND:
+        return {}
     d = NIRI_DIR / 'animation-presets'
     return {p.stem: p.name for p in sorted(d.glob('*.kdl')) if p.name != 'active.kdl' and 'before' not in p.stem} if d.is_dir() else {}
 

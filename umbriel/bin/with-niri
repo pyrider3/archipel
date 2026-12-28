@@ -1,0 +1,4 @@
+#!/bin/sh
+# with-niri CMD…: run it so that `niri msg` in it reaches archipel's bridge. For keys of Umbriel that start programs made for niri.
+NIRI_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/archipel/niri-$(stat -c %i "$UMBRIEL_SOCKET").sock"; export NIRI_SOCKET
+exec "$@"

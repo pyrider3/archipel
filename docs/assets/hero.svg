@@ -121,27 +121,27 @@
       <text x="0" y="6" font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans CJK SC', sans-serif"
             font-size="82" font-weight="900" letter-spacing="-2.5" fill="url(#wordGrad)" filter="url(#softGlow)">archipel</text>
       <text x="0" y="48" font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans CJK SC', sans-serif"
-            font-size="19" font-weight="500" letter-spacing="0.4" fill="#d8e7ff" fill-opacity="0.90">为 niri 而生的液态玻璃桌面外壳 · A Liquid-Glass Desktop Shell for Niri</text>
+            font-size="18.5" font-weight="500" letter-spacing="0.3" fill="#d8e7ff" fill-opacity="0.90">niri · Umbriel · Hyprland 液态玻璃桌面外壳 · Liquid-Glass Wayland Desktop Shell</text>
     </g>
 
     <!-- Four Feature Glass Chips -->
-    <g transform="translate(154, 268)" font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="600">
+    <g transform="translate(132, 268)" font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="600">
       <g transform="translate(0, 0)">
-        <rect width="206" height="38" rx="19" fill="url(#glassPill)" stroke="#ffffff" stroke-opacity="0.22"/>
+        <rect width="228" height="38" rx="19" fill="url(#glassPill)" stroke="#ffffff" stroke-opacity="0.22"/>
+        <circle cx="22" cy="19" r="4.5" fill="#34d399"/>
+        <text x="36" y="24" fill="#f1f5f9">niri · Umbriel · Hyprland</text>
+      </g>
+      <g transform="translate(246, 0)">
+        <rect width="208" height="38" rx="19" fill="url(#glassPill)" stroke="#ffffff" stroke-opacity="0.22"/>
         <circle cx="22" cy="19" r="4.5" fill="#60a5fa"/>
         <text x="36" y="24" fill="#f1f5f9">4+1 顶栏与光边画框</text>
       </g>
-      <g transform="translate(224, 0)">
-        <rect width="218" height="38" rx="19" fill="url(#glassPill)" stroke="#ffffff" stroke-opacity="0.22"/>
+      <g transform="translate(472, 0)">
+        <rect width="242" height="38" rx="19" fill="url(#glassPill)" stroke="#ffffff" stroke-opacity="0.22"/>
         <circle cx="22" cy="19" r="4.5" fill="#c084fc"/>
-        <text x="36" y="24" fill="#f1f5f9">25,000 字 GPU 字绘</text>
+        <text x="36" y="24" fill="#f1f5f9">25,000 字 GPU 字绘与锁屏</text>
       </g>
-      <g transform="translate(460, 0)">
-        <rect width="210" height="38" rx="19" fill="url(#glassPill)" stroke="#ffffff" stroke-opacity="0.22"/>
-        <circle cx="22" cy="19" r="4.5" fill="#34d399"/>
-        <text x="36" y="24" fill="#f1f5f9">Grok Bot 守门锁屏</text>
-      </g>
-      <g transform="translate(688, 0)">
+      <g transform="translate(732, 0)">
         <rect width="204" height="38" rx="19" fill="url(#glassPill)" stroke="#ffffff" stroke-opacity="0.22"/>
         <circle cx="22" cy="19" r="4.5" fill="#f472b6"/>
         <text x="36" y="24" fill="#f1f5f9">同帧玻璃与软体物理</text>

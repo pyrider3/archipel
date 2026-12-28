@@ -1,0 +1,17 @@
+# archipel's rules for Umbriel. Written by its installer; name it in config.toml:
+#   [include.optional]
+#   files = ["archipel.toml", "archipel-look.toml", "archipel-shot.toml"]
+# In this order: the last one is there only for the moment of a screenshot (islands/kit/capture.py), and then lets the islands in.
+
+# Frosted glass behind the bar and what belongs to it. (The islands draw their own.)
+[[layer_rule]]
+match.namespace = ["^archipel-(bar|deck)$", "^notifd-(capsule|center|island|stack|toasts)$", "^dock-island$", "^osd-island$"]
+blur = true
+blur_ignore_alpha = 0.35
+blur_optimized = false
+
+# The islands stay out of pictures of the screen: they look at it themselves, to see what is behind them (notifd/gfx.py).
+# archipel's own screenshots still show them; recordings, shared screens and other programs do not.
+[[layer_rule]]
+match.namespace = ["^(clock|media|notion|status|tray|grok|menu|osd|dock|launcher)-island$", "^ruler-panel$", "^desk-settings$", "^desk-password$"]
+block_capture = true

@@ -14,6 +14,21 @@ import material
 from clock_island import dl, ease_back
 from gfx import Spring, clamp, lerp, rrect
 
+if gfx.desk.umbriel():                                     # the pages speak of niri; here it is another
+    def _here(make):
+        def made(text, *a, **k):
+            return make(str(text).replace('niri/desk-appearance.kdl', 'umbriel/archipel-look.toml').replace('desk-appearance.kdl', 'umbriel/config.toml').replace(
+                'config.kdl', 'config.toml').replace('niri validate', 'umbriel config validate').replace('spawn-at-startup', 'autostart').replace('niri', 'Umbriel'), *a, **k)
+        return made
+    gfx.text_layout, gfx.make_layout = _here(gfx.text_layout), _here(gfx.make_layout)
+elif gfx.desk.hyprland():
+    def _here(make):
+        def made(text, *a, **k):
+            return make(str(text).replace('niri/desk-appearance.kdl', 'hypr/archipel-look.lua').replace('desk-appearance.kdl', 'hypr/archipel-look.lua').replace(
+                'config.kdl', 'hyprland.lua').replace('niri validate', 'Hyprland --verify-config').replace('spawn-at-startup', 'hyprland.start').replace('niri', 'Hyprland'), *a, **k)
+        return made
+    gfx.text_layout, gfx.make_layout = _here(gfx.text_layout), _here(gfx.make_layout)
+
 ROW_H = 60.0
 PAD = 20.0
 

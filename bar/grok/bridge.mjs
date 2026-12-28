@@ -160,7 +160,7 @@ async function recoverHiddenRenderer(){
  return true;
 }
 
-async function status(){return evaluate(`const s=client.roster.snapshots.get();return {ok:true,complete:s.hasCompleteRoster,loadState:s.loadState,updated:Date.now(),agents:(s.agents?.rows||[]).filter(a=>!a.isHiddenFromSidebar&&!a.isRemovedFromSidebar).map(a=>({id:a.id,name:a.name,isRunning:!!a.isRunning,isComposingMessage:!!a.isComposingMessage,waiting:!!a.awaitingUserResponse}))};`);}
+async function status(){return evaluate(`const s=client.roster.snapshots.get(),rows=(s.agents?.rows||[]).filter(a=>!a.isHiddenFromSidebar&&!a.isRemovedFromSidebar);return {ok:true,complete:s.hasCompleteRoster,loadState:s.loadState,updated:Date.now(),rows:rows.map(a=>({id:a.id,name:a.name,avatarShape:a.avatarShape,avatarColor:a.avatarColor,unreadCount:a.unreadCount,hasUnread:a.hasUnread,awaitingUserResponse:a.awaitingUserResponse?{reason:a.awaitingUserResponse.reason,reasonCopy:a.awaitingUserResponse.reasonCopy}:null,lastEntry:a.lastEntry?{text:a.lastEntry.text}:null,lastActivityAt:a.lastActivityAt,notifyOnUpdatesEnabled:a.notifyOnUpdatesEnabled,notificationsEnabled:a.notificationsEnabled})),agents:rows.map(a=>({id:a.id,name:a.name,isRunning:!!a.isRunning,isComposingMessage:!!a.isComposingMessage,waiting:!!a.awaitingUserResponse}))};`);}
 
 async function send(req){
  if(!/^[0-9a-f-]{36}$/i.test(req.agentId||'')||typeof req.text!=='string'||!req.text.trim()||req.text.length>12000||!/^[0-9a-z-]{12,100}$/i.test(req.requestId||''))throw Error('Invalid message request');
@@ -183,6 +183,7 @@ const server=net.createServer({allowHalfOpen:true},socket=>{
    const req=JSON.parse(input.split('\n')[0]);let response;
    if(req.method==='health')response={ok:true,pid:process.pid,appPid:app?.pid??null,transport:'cdp-pipe',recovering};
    else if(req.method==='status')response=await status();
+   else if(req.method==='watch'){if(!/^[0-9a-f-]{36}$/i.test(req.agentId||''))throw Error('Invalid agent');globalThis.watched={id:req.agentId,at:Date.now()};response={ok:true};}
    else if(req.method==='send')response=await send(req);
    else if(req.method==='recover'){const started=await recoverHiddenRenderer();response={ok:started,appPid:app?.pid??null};}
    else throw Error('Unsupported bridge method');
@@ -195,7 +196,25 @@ server.listen(socketPath,()=>fs.chmodSync(socketPath,0o600));
 const timer=setInterval(async()=>{
  if(pollBusy||recovering||closed)return;pollBusy=true;
  try{
-  const s=await status();
+  // Since 1.15 the app encrypts its files, so the list and the open chat come from the running app. They hold what people
+  // wrote: they only go to the runtime directory, which is in memory and closed to others.
+  const {rows,...s}=await status();
+  const run=path.join(process.env.XDG_RUNTIME_DIR||`/run/user/${process.getuid()}`,'grok-bot-strip');
+  fs.mkdirSync(run,{recursive:true,mode:0o700});
+  const put=(name,value)=>{
+   const text=JSON.stringify(value),last=(globalThis.written??={});
+   if(last[name]===text&&fs.existsSync(path.join(run,name)))return;
+   fs.writeFileSync(path.join(run,name+'.tmp'),text,{mode:0o600});fs.renameSync(path.join(run,name+'.tmp'),path.join(run,name));last[name]=text;
+  };
+  if(s.complete)put('roster.json',{value:{rows}});
+  const watched=globalThis.watched;
+  if(watched&&Date.now()-watched.at>12000){
+   globalThis.watched=null;
+   await evaluate('window.archipelChat?.keep?.dispose?.();window.archipelChat=null;return true;');
+  }else if(watched)try{put('chat.json',await evaluate(`const id=${JSON.stringify(watched.id)},tr=client.transcript;
+   if(window.archipelChat?.id!==id){window.archipelChat?.keep?.dispose?.();window.archipelChat={id,keep:tr.retain(id)};tr.load(id,{background:true});}
+   const now=tr.snapshotsFor(id).get(),str=v=>typeof v==='string'?v:null;
+   return {agentId:id,loadState:now?.loadState??now?.status??null,value:{entries:(now?.entries||[]).slice(-90).map(e=>({id:e.id,kind:e.kind,role:e.role,channel:e.channel??null,content:str(e.content),message:e.message?{type:e.message.type,channel:e.message.channel??null,content:str(e.message.content)}:null}))}};`));}catch(e){put('chat.json',{agentId:watched.id,error:String(e.message).slice(0,200)});}
   const tmp=path.join(dir,'status.tmp');
   fs.writeFileSync(tmp,JSON.stringify(s),{mode:0o600});
   fs.renameSync(tmp,path.join(dir,'status.json'));

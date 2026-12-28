@@ -1,7 +1,8 @@
 """What the Grok Bots are doing, their chats, and sending them messages. No drawing here.
 
 A port of the Noctalia plugin's service.luau, model.luau, chat.luau and read_state.luau (model after hmarquez-solutions/
-omarchy-grok-bot, MIT, see LICENSE). It reads the app's own files in ~/.config/Grok Bot; messages go through bridge.mjs.
+omarchy-grok-bot, MIT, see LICENSE). Up to Grok Bot 1.14 it reads the app's own files in ~/.config/Grok Bot. Later ones encrypt
+them: then bridge.mjs asks the running app and leaves the list and the open chat in RUN. Messages also go through the bridge.
 """
 import base64
 import json
@@ -11,6 +12,7 @@ import re
 import shutil
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 from urllib.parse import unquote
@@ -169,7 +171,7 @@ class Bots:
         self.stamps, self.activity = {}, {}
         self.rows, self.roster, self.roster_stamp, self.good = [], None, None, 0
         self.transcripts, self.chats = {}, {}
-        self.before = None
+        self.before, self.asked = None, (None, 0)
         self.receipts = dict(table(read_json(DATA / 'read-receipts.json')))
         self.snapshot = dict(agents=[], counts=dict(waiting=0, working=0, unread=0, idle=0, total=0, messages=0), mood='asleep',
                              running=False, error='', updated=0, bridgeConnected=False, installed=True, schema=4)
@@ -207,10 +209,25 @@ class Bots:
     def update(self):
         now, error = time.time() * 1000, ''
         newest = self.scan(now)
-        if newest is None:
+        bridge = table(read_json(BRIDGE / 'status.json'))
+        connected = bridge.get('ok') is True and bridge.get('complete') is True and now - number(bridge.get('updated')) < 6000
+        if connected:
+            try:
+                st = (RUN / 'roster.json').stat()
+                newest = ((st.st_mtime_ns, st.st_size), RUN / 'roster.json')
+            except OSError:                                    # a bridge from before 1.15: only names and what is busy
+                if newest is None and bridge.get('agents'):
+                    newest = ((number(bridge.get('updated')), 0), BRIDGE / 'status.json')
+        if newest is None and self.roster_stamp and self.roster_stamp[1].parent == RUN:
+            pass                                               # the app is only away for a moment
+        elif newest is None:
             self.rows, self.roster_stamp = [], None            # never keep the bots of an account that is gone
         elif newest != self.roster_stamp:
-            rows = parse_roster(read_json(newest[1])) if newest[0][1] <= 2 << 20 else None
+            if newest[1].parent == BRIDGE:
+                rows = parse_roster(dict(value=dict(rows=[dict(a, awaitingUserResponse={} if a.get('waiting') else None)
+                                                          for a in bridge['agents'] if isinstance(a, dict)])))
+            else:
+                rows = parse_roster(read_json(newest[1])) if newest[0][1] <= 2 << 20 else None
             if rows is None:                                   # often just caught while it was being written
                 error = '暂时无法读取代理状态'
                 if now - self.good > 15000:
@@ -229,8 +246,6 @@ class Bots:
                 running = False
         else:
             running = number(marker.get('aliveAtMs')) > now - 150000
-        bridge = table(read_json(BRIDGE / 'status.json'))
-        connected = bridge.get('ok') is True and bridge.get('complete') is True and now - number(bridge.get('updated')) < 6000
         live = {a.get('id'): a for a in bridge.get('agents') or [] if isinstance(a, dict)} if connected else {}
         window = max(3, min(120, number(self.options().get('working_window'), 12))) * 1000
         agents = []
@@ -286,11 +301,35 @@ class Bots:
         return False
 
     # --- chats
+    def watch(self, agent_id):
+        """Tell the bridge, every few seconds, which chat is open. It writes chat.json as long as it is told."""
+        who, when = self.asked
+        if who == agent_id and time.monotonic() - when < 3:
+            return
+        self.asked = (agent_id, time.monotonic())
+
+        def ask():
+            try:
+                with socket.socket(socket.AF_UNIX) as s:
+                    s.settimeout(5)
+                    s.connect(str(BRIDGE / 'bridge.sock'))
+                    s.sendall((json.dumps(dict(method='watch', agentId=agent_id)) + '\n').encode())
+                    s.shutdown(socket.SHUT_WR)
+                    s.recv(4096)
+            except OSError:
+                pass
+        threading.Thread(target=ask, daemon=True).start()
+
     def messages(self, agent_id):
         """(messages, error); each message is dict(id, mine, text)."""
         path = self.transcripts.get(agent_id)
+        if self.roster_stamp and self.roster_stamp[1].parent == RUN:
+            self.watch(agent_id)
+            path = RUN / 'chat.json'
+            if table(read_json(path)).get('agentId') != agent_id:
+                return [], '正在读取聊天记录…' if self.snapshot['bridgeConnected'] else '桥接未连接，暂时读不到聊天'
         if path is None:
-            return [], '暂无本地聊天记录'
+            return [], '聊天内容要等 Grok Bot 重启后才能显示' if self.rows and not self.transcripts else '暂无本地聊天记录'
         try:
             st = path.stat()
         except OSError:

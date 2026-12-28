@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""archipel on|off|toggle|restart|status|settings|launch|say|zihui|arrange|add|menu|awake|pick|record|dock|bar|frame|glass
+"""archipel on|off|toggle|restart|status|settings|launch|say|zihui|arrange|add|menu|awake|pick|record|float|dock|bar|frame|glass
 
 on        start the desktop's bar, islands and services, now and after every login
 off       stop all of it, also for the next login
@@ -16,6 +16,7 @@ menu NAME open a menu: power, or one of your own
 awake     keep the screen on, or no longer (awake on | off | state)
 pick      pick a colour from the screen and copy it
 record    start recording the screen, or stop and save; record start OUTPUT X Y W H records a part
+float     let every window float, with the dock, or tile them all again (float on | off | state)
 dock      dock on | off | pin NAME.desktop | unpin NAME.desktop
 bar       bar capsules | words | stickers | fused: how the bar looks
 frame     frame on: a line of light round the screen instead of the bar, out of which everything swells; frame off: the bar
@@ -63,7 +64,8 @@ def helpers():
             except OSError:
                 continue
             # the bridge belongs to the Grok Bot app: ending it would close the app
-            if any(a.startswith(str(ROOT) + '/') for a in argv[:3]) and not any('bridge.mjs' in a or 'settings-app/ds_app' in a for a in argv):
+            # and uninstall.sh asks for this itself
+            if any(a.startswith(str(ROOT) + '/') for a in argv[:3]) and not any('bridge.mjs' in a or a.endswith('install.sh') or 'settings-app/ds_app' in a for a in argv):
                 out.append(int(d.name))
     return out
 
@@ -153,6 +155,12 @@ END = '# archipel glass: end'
 
 def glass(what):
     """Have paru build niri-git with niri/glass/niri.patch. Nothing is installed here: that takes the administrator."""
+    sys.path.insert(0, str(ROOT / 'islands/kit'))
+    import desk
+    if desk.umbriel() and what != 'state':
+        print('这是给 niri 的，在 Umbriel 里没有作用。')
+    elif desk.hyprland() and what != 'state':
+        print('这是给 niri 的，在 Hyprland 里没有作用。')
     hook = ROOT / 'niri/glass/prepare.sh'
     text = PARU.read_text() if PARU.exists() else ''
     if what == 'on' and MARK not in text:
@@ -192,6 +200,10 @@ def peer(c):
 
 def main():
     cmd = ' '.join(sys.argv[1:])
+    if cmd.split(' ')[0] not in ('tidy', 'on', 'off', 'restart'):      # these start or end the bar, which looks after that itself
+        sys.path.insert(0, str(ROOT / 'islands/kit'))
+        import desk
+        desk.adopt()
     if sys.argv[1:2] == ['launch']:
         sys.path.insert(0, str(ROOT / 'islands/kit'))
         import kit
@@ -291,6 +303,10 @@ def main():
         subprocess.Popen(['python3', str(ROOT / 'islands/record/recorder.py'), *where], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print('开始录屏，栏上有计时；点它或再运行 archipel record 结束')
+    elif sys.argv[1:2] == ['float'] and len(sys.argv) <= 3:
+        sys.path.insert(0, str(ROOT / 'bin'))
+        import float as floating
+        return floating.main(*sys.argv[2:])
     elif sys.argv[1:2] == ['dock'] and len(sys.argv) in (3, 4):
         sys.path.insert(0, str(ROOT / 'settings-app'))
         import backend

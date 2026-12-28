@@ -625,7 +625,10 @@ class Island:
         snap, txt = self.bots.snapshot, THEME.text
         shown, _pages = self.visible()
         if not shown:
-            self.label(cr, '还没有 BOT，先打开 Grok Bot 开始聊天', 12, left + PW / 2, top + 48, (*txt, .9), align=.5)
+            text = '还没有 BOT，先打开 Grok Bot 开始聊天'
+            if snap['running'] and not snap['bridgeConnected']:
+                text = '暂时读不到 BOT：退出 Grok Bot，再从这里打开'
+            self.label(cr, text, 12, left + PW / 2, top + 48, (*txt, .9), align=.5)
             return
         since = time.monotonic() - (self.shown_at or time.monotonic())
         liquid = gfx.style() == 'liquid'

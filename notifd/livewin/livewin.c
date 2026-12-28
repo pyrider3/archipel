@@ -13,6 +13,10 @@
 // frames. That way remains as the fallback, or with LIVEWIN_SHM=1. LIVEWIN_CARD=1: not even the first picture goes that way.)
 // Runs until stdin closes, so it can never outlive the island that started it.
 //
+// LIVEWIN_FIT=WxH: for pictures that are to be sharp. Each becomes as large as fits into W x H pixels, in one good step (Lanczos),
+// with its transparency (rows of BGRA, premultiplied; N is not used), and without the shadow that a program draws round its
+// window: IDENTIFIER is then ID:WxH with the size of the window itself. The slots are W * H * 4 + 16 bytes, rounded up to 4096.
+//
 // FILE: for each window a slot of SLOT bytes: uint32 seq (odd while being written), width, height, stamp; then BGR rows.
 #define _GNU_SOURCE
 #include <errno.h>
@@ -41,6 +45,7 @@
 
 #define SLOT (4 << 20)
 #define MAXW 24
+#define FMT (fit_w ? GBM_FORMAT_ARGB8888 : GBM_FORMAT_XRGB8888)
 
 struct win {
     const char *want;
@@ -61,6 +66,8 @@ struct win {
     struct gbm_bo *bo;
     EGLImageKHR image;
     GLuint tex, fbo, small;
+    uint32_t gw, gh, mx, my, cx, cy, cw, ch;                  // the window itself: asked for; margins; where it is in the picture
+    int known, found;                                         // mx, my are known; cx… are found for this buffer
 };
 struct screen { struct wl_output *o; char name[64]; struct screen *next; };
 struct handle { struct ext_foreign_toplevel_handle_v1 *h; char id[128]; struct handle *next; };
@@ -75,6 +82,8 @@ static struct screen *screens;
 static struct handle *handles;
 static struct win wins[MAXW];
 static int count, N;
+static uint32_t fit_w, fit_h;                             // LIVEWIN_FIT, else 0
+static size_t slot_len = SLOT;
 static double gap;
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
@@ -94,7 +103,15 @@ static void h_closed(void *d, struct ext_foreign_toplevel_handle_v1 *h) {
 }
 static void h_done(void *d, struct ext_foreign_toplevel_handle_v1 *h) {}
 static void h_text(void *d, struct ext_foreign_toplevel_handle_v1 *h, const char *s) {}
-static void h_id(void *d, struct ext_foreign_toplevel_handle_v1 *h, const char *s) { snprintf(((struct handle *)d)->id, 128, "%s", s); }
+static void h_id(void *d, struct ext_foreign_toplevel_handle_v1 *h, const char *s) {
+    char *to = ((struct handle *)d)->id, some[14] = {0};
+    size_t len = strlen(s);
+    int hex = len > 0 && strspn(s, "0123456789abcdefABCDEF") == len;
+    if ((len == 32 && hex) || (hex && getenv("LIVEWIN_HEX"))) {          // Umbriel's 32-hex names & Hyprland's stableId
+        memcpy(some, s, len < 13 ? len : 13);
+        snprintf(to, 128, "%lld", strtoll(some, 0, 16));
+    } else snprintf(to, 128, "%s", s);
+}
 static const struct ext_foreign_toplevel_handle_v1_listener h_l = {h_closed, h_done, h_text, h_text, h_id};
 static void l_top(void *d, struct ext_foreign_toplevel_list_v1 *l, struct ext_foreign_toplevel_handle_v1 *h) {
     struct handle *n = calloc(1, sizeof *n);
@@ -111,6 +128,8 @@ static PFNEGLCREATEIMAGEKHRPROC make_image;
 static PFNEGLDESTROYIMAGEKHRPROC drop_image;
 static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC image_to_texture;
 static int gpu;                                         // 0 not tried, 1 works, -1 does not
+
+static GLuint two;                                      // LIVEWIN_FIT: shrinks along one direction
 
 static GLuint shader(GLenum kind, const char *src) {
     GLuint s = glCreateShader(kind); GLint ok = 0;
@@ -143,18 +162,27 @@ static int gpu_open(dev_t dev) {
     if (!make_image || !drop_image || !image_to_texture) return 0;
     // every output pixel is the mean of its N x N block: taps between four pixels let the card average those for free
     int taps = (N + 1) / 2;
-    char src[700];
+    char src[1100];
     snprintf(src, sizeof src,
              "precision highp float; uniform sampler2D t; uniform vec2 px; void main() {"
              "vec2 o = floor(gl_FragCoord.xy) * %d.0; vec3 s = vec3(0.0);"
              "for (int i = 0; i < %d; i++) for (int j = 0; j < %d; j++) s += texture2D(t, (o + vec2(float(i), float(j)) * %f + %f) * px).rgb;"
              "gl_FragColor = vec4(s.bgr / %d.0, 1.0); }", N, taps, taps, (double)N / taps, (double)N / taps / 2, taps * taps);
+    if (fit_w) snprintf(src, sizeof src, "%s",
+             "precision highp float; uniform sampler2D t; uniform vec2 px, from, way, lim; uniform float k; void main() {"
+             "vec2 q = gl_FragCoord.xy; float a = dot(q, way) * k; vec2 o = q * (1.0 - way) + from; float r = 2.0 * max(k, 1.0);"
+             "float i0 = floor(a - r) + 0.5; vec4 s = vec4(0.0); float n = 0.0;"
+             "for (int i = 0; i < 66; i++) { float c = i0 + float(i), d = abs(c - a) / max(k, 1.0); if (d < 2.0 && c > 0.0 && c < lim.x) {"
+             "float x = 3.14159265 * max(d, 1e-4), g = sin(x) * sin(x * 0.5) / (x * x * 0.5);"
+             "s += texture2D(t, (o + way * c) * px) * g; n += g; } }"
+             "s = clamp(s / n, 0.0, 1.0); gl_FragColor = lim.y > 0.5 ? vec4(min(s.bgr, s.aaa), s.a) : s; }");
     GLuint v = shader(GL_VERTEX_SHADER, "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }"), f = shader(GL_FRAGMENT_SHADER, src);
     if (!v || !f) return 0;
     GLuint prog = glCreateProgram(); GLint ok = 0;
     glAttachShader(prog, v); glAttachShader(prog, f); glBindAttribLocation(prog, 0, "p"); glLinkProgram(prog);
     glGetProgramiv(prog, GL_LINK_STATUS, &ok);
     if (!ok) return 0;
+    two = prog;
     glUseProgram(prog);
     static const GLfloat tri[] = {-1, -1, 3, -1, -1, 3};
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri); glEnableVertexAttribArray(0);
@@ -182,7 +210,7 @@ static int gpu_buffer(struct win *w) {
     if (!dmabuf || !w->nmods || !w->dev || getenv("LIVEWIN_SHM") || gpu < 0) return 0;
     if (!gpu) gpu = gpu_open(w->dev) ? 1 : -1;
     if (gpu < 0) return 0;
-    w->bo = gbm_bo_create_with_modifiers2(gbm, w->w, w->h, GBM_FORMAT_XRGB8888, w->mods, w->nmods, GBM_BO_USE_RENDERING);
+    w->bo = gbm_bo_create_with_modifiers2(gbm, w->w, w->h, FMT, w->mods, w->nmods, GBM_BO_USE_RENDERING);
     if (!w->bo) return 0;
     uint64_t mod = gbm_bo_get_modifier(w->bo);
     int planes = gbm_bo_get_plane_count(w->bo), fds[4] = {-1, -1, -1, -1}, good = planes > 0 && planes <= 4;
@@ -191,7 +219,7 @@ static int gpu_buffer(struct win *w) {
         {EGL_DMA_BUF_PLANE1_FD_EXT, EGL_DMA_BUF_PLANE1_OFFSET_EXT, EGL_DMA_BUF_PLANE1_PITCH_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT},
         {EGL_DMA_BUF_PLANE2_FD_EXT, EGL_DMA_BUF_PLANE2_OFFSET_EXT, EGL_DMA_BUF_PLANE2_PITCH_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT},
         {EGL_DMA_BUF_PLANE3_FD_EXT, EGL_DMA_BUF_PLANE3_OFFSET_EXT, EGL_DMA_BUF_PLANE3_PITCH_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT}};
-    EGLint at[60] = {EGL_WIDTH, w->w, EGL_HEIGHT, w->h, EGL_LINUX_DRM_FOURCC_EXT, GBM_FORMAT_XRGB8888}; int n = 6;
+    EGLint at[60] = {EGL_WIDTH, w->w, EGL_HEIGHT, w->h, EGL_LINUX_DRM_FOURCC_EXT, FMT}; int n = 6;
     for (int i = 0; good && i < planes; i++) {
         if ((fds[i] = gbm_bo_get_fd_for_plane(w->bo, i)) < 0) { good = 0; break; }
         EGLint v[5] = {fds[i], gbm_bo_get_offset(w->bo, i), gbm_bo_get_stride_for_plane(w->bo, i), (EGLint)(mod & 0xffffffff), (EGLint)(mod >> 32)};
@@ -201,7 +229,7 @@ static int gpu_buffer(struct win *w) {
     if (good) good = (w->image = make_image(egl, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, at)) != EGL_NO_IMAGE_KHR;
     if (good) {
         w->small = texture(GL_NEAREST);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w->w / N, w->h / N, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, fit_w ? fit_w : w->w / N, fit_w ? w->h : w->h / N, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
         glGenFramebuffers(1, &w->fbo); glBindFramebuffer(GL_FRAMEBUFFER, w->fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, w->small, 0);
         w->tex = texture(GL_LINEAR);
@@ -212,7 +240,7 @@ static int gpu_buffer(struct win *w) {
         struct zwp_linux_buffer_params_v1 *p = zwp_linux_dmabuf_v1_create_params(dmabuf);
         for (int i = 0; i < planes; i++)
             zwp_linux_buffer_params_v1_add(p, fds[i], i, gbm_bo_get_offset(w->bo, i), gbm_bo_get_stride_for_plane(w->bo, i), mod >> 32, mod & 0xffffffff);
-        w->buffer = zwp_linux_buffer_params_v1_create_immed(p, w->w, w->h, GBM_FORMAT_XRGB8888, 0);
+        w->buffer = zwp_linux_buffer_params_v1_create_immed(p, w->w, w->h, FMT, 0);
         zwp_linux_buffer_params_v1_destroy(p);
     } else gpu_drop(w);
     for (int i = 0; i < 4; i++) if (fds[i] >= 0) close(fds[i]);
@@ -232,8 +260,86 @@ static int gpu_shrink(struct win *w, uint8_t *out, uint32_t W, uint32_t H) {
     return 1;
 }
 
+// ---- LIVEWIN_FIT
+// Where along a line of the picture the window itself begins: there it is the least transparent.
+static uint32_t begin(const uint8_t *alpha, size_t step, uint32_t len, uint32_t size) {
+    uint64_t sum = 0, best = 0; uint32_t a = 0, b = 0;
+    for (uint32_t i = 0; i < size; i++) sum += alpha[i * step];
+    best = sum;
+    for (uint32_t i = 1; i + size <= len; i++) {
+        sum += alpha[(i + size - 1) * step]; sum -= alpha[(i - 1) * step];
+        if (sum > best) { best = sum; a = b = i; } else if (sum == best && b == i - 1) b = i;
+    }
+    return (a + b) / 2;
+}
+static void find(struct win *w, const uint8_t *row, const uint8_t *col, size_t rs, size_t cs) {
+    if (!w->known) { w->mx = w->gw && w->gw < w->w ? w->w - w->gw : 0; w->my = w->gh && w->gh < w->h ? w->h - w->gh : 0; w->known = 1; }
+    w->cw = w->w > w->mx + 8 ? w->w - w->mx : w->w; w->ch = w->h > w->my + 8 ? w->h - w->my : w->h;
+    w->cx = begin(row, rs, w->w, w->cw); w->cy = begin(col, cs, w->h, w->ch);
+    if (w->cw > 8 && w->ch > 8) { w->cx++; w->cy++; w->cw -= 2; w->ch -= 2; }      // the size may be rounded: no line of shadow at the edge
+    w->found = 1;
+}
+static void fitted(struct win *w, uint32_t *W, uint32_t *H) {
+    double k = (double)w->cw / fit_w, j = (double)w->ch / fit_h;
+    if (j > k) k = j;
+    if (k < 1) k = 1;
+    *W = w->cw / k + .5; *H = w->ch / k + .5;
+    *W = *W < 1 ? 1 : *W > fit_w ? fit_w : *W; *H = *H < 1 ? 1 : *H > fit_h ? fit_h : *H;
+}
+static void pass(GLuint tex, float tw, float th, float x, float y, int down, float k, float len, uint32_t W, uint32_t H) {
+    glBindTexture(GL_TEXTURE_2D, tex); glViewport(0, 0, W, H);
+    glUniform2f(glGetUniformLocation(two, "px"), 1 / tw, 1 / th); glUniform2f(glGetUniformLocation(two, "from"), x, y);
+    glUniform2f(glGetUniformLocation(two, "way"), !down, down); glUniform1f(glGetUniformLocation(two, "k"), k);
+    glUniform2f(glGetUniformLocation(two, "lim"), len, down); glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+static int gpu_fit(struct win *w, uint8_t *out, uint32_t *W, uint32_t *H) {
+    static GLuint fbo, end;
+    if (!fbo) {
+        end = texture(GL_NEAREST); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, fit_w, fit_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glGenFramebuffers(1, &fbo);
+    }
+    if (!w->found) {
+        uint8_t *row = malloc(w->w * 4), *col = malloc(w->h * 4);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, w->tex, 0);
+        glReadPixels(0, w->h / 2, w->w, 1, GL_RGBA, GL_UNSIGNED_BYTE, row); glReadPixels(w->w / 2, 0, 1, w->h, GL_RGBA, GL_UNSIGNED_BYTE, col);
+        int ok = glGetError() == GL_NO_ERROR;
+        if (ok) find(w, row + 3, col + 3, 4, 4);
+        free(row); free(col);
+        if (!ok) return 0;
+    }
+    fitted(w, W, H);
+    glBindFramebuffer(GL_FRAMEBUFFER, w->fbo);
+    pass(w->tex, w->w, w->h, w->cx, w->cy, 0, (float)w->cw / *W, w->cw, *W, w->ch);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, end, 0);
+    pass(w->small, fit_w, w->h, 0, 0, 1, (float)w->ch / *H, w->ch, *W, *H);
+    glReadPixels(0, 0, *W, *H, GL_RGBA, GL_UNSIGNED_BYTE, out);
+    return glGetError() == GL_NO_ERROR;
+}
+static void fit(struct win *w) {
+    static uint8_t *ready;
+    uint32_t W, H, *head = (uint32_t *)w->slot;
+    if (!ready && !(ready = malloc(slot_len))) return;
+    if (w->dma) { if (!gpu_fit(w, ready, &W, &H)) return; } else {      // without the card: the mean of what lies under every pixel
+        if (!w->found) find(w, w->px + (size_t)(w->h / 2) * w->w * 4 + 3, w->px + (size_t)(w->w / 2) * 4 + 3, 4, (size_t)w->w * 4);
+        fitted(w, &W, &H);
+        for (uint32_t y = 0; y < H; y++) for (uint32_t x = 0; x < W; x++) {
+            uint32_t x0 = (uint64_t)x * w->cw / W, x1 = (uint64_t)(x + 1) * w->cw / W, y0 = (uint64_t)y * w->ch / H, y1 = (uint64_t)(y + 1) * w->ch / H, s[4] = {0}, n = 0;
+            for (uint32_t j = y0; j < y1 || j == y0; j++) for (uint32_t i = x0; i < x1 || i == x0; i++, n++)
+                for (int c = 0; c < 4; c++) s[c] += w->px[((size_t)(w->cy + j) * w->w + w->cx + i) * 4 + c];
+            for (int c = 0; c < 4; c++) ready[((size_t)y * W + x) * 4 + c] = s[c] / n;
+        }
+    }
+    __atomic_store_n(&head[0], head[0] + 1, __ATOMIC_SEQ_CST);
+    head[1] = W; head[2] = H; head[3] = (uint32_t)(now() * 1000);
+    memcpy(w->slot + 16, ready, (size_t)W * H * 4);
+    __atomic_store_n(&head[0], head[0] + 1, __ATOMIC_SEQ_CST);
+}
+
 // ---- frames
 static void shrink(struct win *w) {
+    if (fit_w) { fit(w); return; }
     uint32_t W = w->w / N, H = w->h / N;
     if (!W || !H || 16 + (size_t)W * H * 3 > SLOT) return;
     uint32_t *head = (uint32_t *)w->slot;
@@ -268,6 +374,7 @@ static void f_ready(void *d, struct ext_image_copy_capture_frame_v1 *f) {
     // How long the card took for this tiny job tells how much room it has. A free one needs about a millisecond and gets no
     // pause at all: every pause is time by which the glass lags behind. One that is busy or slowed down (power limit) takes
     // ten, and then every picture costs the desktop frames: leave it longer pauses.
+    if (fit_w && !w->dma) w->seen = 1;
     if (w->dma && w->seen++) {
         double e = now(), c = e - t;
         w->cost += (c - w->cost) * (w->cost ? .2 : 1);
@@ -288,14 +395,15 @@ static const struct ext_image_copy_capture_frame_v1_listener f_l = {f_transform,
 static void s_size(void *d, struct ext_image_copy_capture_session_v1 *s, uint32_t w, uint32_t h) { struct win *v = d; v->nw = w; v->nh = h; }
 static void s_shm(void *d, struct ext_image_copy_capture_session_v1 *s, uint32_t f) {
     struct win *v = d;
-    if (f == WL_SHM_FORMAT_XRGB8888 || (f == WL_SHM_FORMAT_ARGB8888 && !v->has_fmt)) { v->fmt = f; v->has_fmt = 1; }
+    uint32_t best = fit_w ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888;
+    if (f == best || ((f == WL_SHM_FORMAT_ARGB8888 || f == WL_SHM_FORMAT_XRGB8888) && !v->has_fmt)) { v->fmt = f; v->has_fmt = 1; }
 }
 static void s_dev(void *d, struct ext_image_copy_capture_session_v1 *s, struct wl_array *a) {
     if (a->size == sizeof(dev_t)) memcpy(&((struct win *)d)->dev, a->data, sizeof(dev_t));
 }
 static void s_dma(void *d, struct ext_image_copy_capture_session_v1 *s, uint32_t f, struct wl_array *a) {
     struct win *v = d;
-    if (f != GBM_FORMAT_XRGB8888) return;
+    if (f != FMT) return;
     v->nmods = 0;
     for (size_t i = 0; i < a->size / 8 && v->nmods < 128; i++) memcpy(&v->mods[v->nmods++], (char *)a->data + i * 8, 8);
 }
@@ -319,7 +427,7 @@ static void s_done(void *d, struct ext_image_copy_capture_session_v1 *s) {
     struct win *v = d;
     if (!v->nw || !v->nh) { v->dead = 1; return; }
     if (v->buffer && v->nw == v->w && v->nh == v->h) return;
-    v->w = v->nw; v->h = v->nh;
+    v->w = v->nw; v->h = v->nh; v->found = 0;
     make_buffer(v, v->tried);
 }
 static void s_stop(void *d, struct ext_image_copy_capture_session_v1 *s) { ((struct win *)d)->dead = 1; }
@@ -359,13 +467,19 @@ int main(int argc, char **argv) {
     N = atoi(argv[2]); gap = 1.0 / atof(argv[3]);
     if (N < 1 || N > 16) return 2;
     count = argc - 4 > MAXW ? MAXW : argc - 4;
+    const char *f_ = getenv("LIVEWIN_FIT");
+    if (f_ && (sscanf(f_, "%ux%u", &fit_w, &fit_h) != 2 || fit_w < 16 || fit_h < 16 || fit_w > 8192 || fit_h > 8192)) return 2;
+    if (fit_w) slot_len = ((size_t)fit_w * fit_h * 4 + 16 + 4095) & ~(size_t)4095;
     int fd = open(argv[1], O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0 || ftruncate(fd, (off_t)SLOT * count) < 0) return 5;
-    uint8_t *mem = mmap(NULL, (size_t)SLOT * count, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (fd < 0 || ftruncate(fd, (off_t)slot_len * count) < 0) return 5;
+    uint8_t *mem = mmap(NULL, (size_t)slot_len * count, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (mem == MAP_FAILED) return 5;
     for (int i = 0; i < count; i++) {
         struct win *w = &wins[i];
-        w->want = argv[4 + i]; w->slot = mem + (size_t)SLOT * i; w->dead = 1; w->tried = getenv("LIVEWIN_CARD") != NULL;
+        w->want = argv[4 + i];
+        char *more = fit_w ? strchr(argv[4 + i], ':') : NULL;
+        if (more) { *more = 0; sscanf(more + 1, "%ux%u", &w->gw, &w->gh); }
+        w->slot = mem + slot_len * i; w->dead = 1; w->tried = getenv("LIVEWIN_CARD") != NULL;
         if (!strncmp(w->want, "output:", 7) && osources)
             for (struct screen *o = screens; o; o = o->next) if (!strcmp(o->name, w->want + 7)) {
                 w->dead = 0;
@@ -385,8 +499,11 @@ int main(int argc, char **argv) {
     struct pollfd p[2] = {{wl_display_get_fd(dpy), POLLIN, 0}, {0, POLLIN, 0}};
     for (;;) {
         double t = now(), wait = 1.0;
+        int under = 0;
+        if (fit_w) for (int i = 0; i < count; i++) under += wins[i].busy && !wins[i].seen;      // the first ones one by one, or everything stands still
         for (int i = 0; i < count; i++) {
             struct win *w = &wins[i];
+            if (under && !w->seen) continue;
             if (w->dead || !w->ready || w->busy) continue;
             if (t < w->next) { if (w->next - t < wait) wait = w->next - t; continue; }
             w->frame = ext_image_copy_capture_session_v1_create_frame(w->session);
@@ -394,7 +511,7 @@ int main(int argc, char **argv) {
             ext_image_copy_capture_frame_v1_attach_buffer(w->frame, w->buffer);
             ext_image_copy_capture_frame_v1_damage_buffer(w->frame, 0, 0, w->w, w->h);
             ext_image_copy_capture_frame_v1_capture(w->frame);
-            w->busy = 1; w->next = t + gap;
+            w->busy = 1; w->next = t + gap; under += fit_w && !w->seen;
         }
         while (wl_display_prepare_read(dpy) != 0) wl_display_dispatch_pending(dpy);
         if (wl_display_flush(dpy) < 0 && errno != EAGAIN) return 6;

@@ -11,7 +11,8 @@ from pathlib import Path
 from gi.repository import Gdk, Gsk
 
 from draw import point, rect, rgba, rounded
-from settings import STATE
+from settings import STATE  # this also makes islands/kit known
+import desk  # noqa: E402
 
 LIB = Path(__file__).resolve().parents[1] / 'notifd/lens/lens.so'
 STYLE = STATE / 'desk-style/style.json'
@@ -46,6 +47,10 @@ def glass():
 
 
 MELTING = ('light', 'dark', 'black')                       # what niri can melt together (settings.glass)
+
+
+# how much a body hides that no compositor makes glass of: less where at least the frost behind it is (umbriel/archipel.toml, hyprland/archipel.lua)
+VEIL = .62 if desk.foreign() and desk.ruled() else .88
 
 
 def clay(kind):

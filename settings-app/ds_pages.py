@@ -1,6 +1,7 @@
 """Pages for the settings island (declarative: rows read current values and apply changes through backend)."""
 import os
 import re
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -385,7 +386,7 @@ def page_niri(app):
         Section('阴影'),
         Group(Switch('窗口阴影', None, *N('shadow'), False),
               Step('柔和度', None, 0, 100, *N('softness'), 50, step=5, suffix=' px').when(lambda: B.niri_get('shadow')),
-              Step('扩散', None, 0, 30, *N('spread'), 0, suffix=' px').when(lambda: B.niri_get('shadow'))),
+              Step('扩散', None, 0, 30, *N('spread'), 0, suffix=' px').when(lambda: B.niri_get('shadow') and not B.UMBRIEL)),
         Section('标题栏'),
         Group(Switch('让应用去掉自己的标题栏', '应用重新打开后才完全生效，有的应用不听', *N('csd'), False)))
 
@@ -418,6 +419,27 @@ def page_columns(app):
         Group(Button('还原', '排列、描边、留白、鼠标回到 niri 配置文件里写的样子；透明、圆角和阴影不动', '还原', forget)))
 
 
+def page_switch(app):
+    """Mod+Tab (islands/switch)."""
+    get, put = C('switch.style', 'panel')
+    here = Path(__file__).resolve().parents[1]
+
+    def start(argv):
+        subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def choose(v):
+        ok = put(v)
+        if v != 'niri':                                    # it ends itself when it is not wanted; a second one ends at once
+            start(['python3', str(here / 'islands/kit/run.py'), str(here / 'islands/switch/switch_island.py')])
+        return ok
+    ours = lambda: get() != 'niri'
+    return Page('切换窗口',
+        Section('按住 Win 点 Tab', '加 Shift 往回选，松开就切过去，Esc 取消；Win + ` 只在同一个程序的窗口里选'),
+        Group(Seg('样子', None, [('panel', '从顶栏长出来'), ('strip', '玻璃长条'), ('flip', '立体翻页'), ('niri', 'niri 自带的')], get, choose, 'panel'),
+              Seg('显示哪些窗口', None, [('all', '全部'), ('workspace', '当前工作区')], *C('switch.scope', 'all'), 'all').when(ours),
+              Button('看看效果', '方向键或鼠标选，回车切过去，Esc 关掉', '打开', lambda: start([str(here / 'bin/archipel-windows'), 'next', 'stay'])).when(ours)))
+
+
 def page_motion(app):
     def force(title, sub, key):
         usual = B.WOBBLE_USUAL[key]
@@ -425,17 +447,17 @@ def page_motion(app):
                     fmt=lambda v: '%d%%' % v if v else '关').when(B.wobble_on)
     return Page('动画与手感',
         Section('动画'),
-        Group(Seg('动画预设', '立即生效', [(k, B.ANIM_LABELS.get(k, k)) for k in B.niri_presets()] or [('', '（无预设）')],
-                  lambda: B.niri_anim_get(), lambda v: B.niri_anim_set(v), ''),
+        Group(*[] if (B.UMBRIEL or B.HYPRLAND) else [Seg('动画预设', '立即生效', [(k, B.ANIM_LABELS.get(k, k)) for k in B.niri_presets()] or [('', '（无预设）')],
+                  lambda: B.niri_anim_get(), lambda v: B.niri_anim_set(v), '')],
               Step('整体速度', '100% 为预设原速，数值越大越慢', 25, 400, *N('slowdown'), 100, step=25, suffix='%')),
-        Section('物理效果', '需要带物理效果的 niri；马上生效，拉到最左就是关'),
+        *[] if (B.UMBRIEL or B.HYPRLAND) else (Section('物理效果', '需要带物理效果的 niri；马上生效，拉到最左就是关'),
         Group(Switch('物理效果', '关掉就和原来的 niri 一样；再打开时，下面的数值还在', B.wobble_on, B.wobble_switch, True),
               force('拖动和改大小', '窗口像软布一样跟着手', 'drag'),
               force('打开和关闭', '新窗口鼓出来，关掉的瘪下去', 'swell'),
               force('并列和拆开', '窗口并进一列、再分出来时像果冻', 'jelly'),
               force('上下切工作区', '窗口拉长一下再缩回来', 'stretch'),
               force('相撞', '互换、撞到头时', 'bump'),
-              force('左右切换', '像一节节车厢，前后依次开动', 'train')))
+              force('左右切换', '像一节节车厢，前后依次开动', 'train'))))
 
 
 FACES = [('capsules', '胶囊', '每样东西一个圆角小底'), ('words', '只有字', '粗体字和细线图标写在一块底上'),
@@ -843,6 +865,7 @@ def page_dock(app):
         Section('程序坞', '屏幕下沿的程序图标；开启后可展开外观、动画与固定应用管理'),
         Group(Switch('打开程序坞', None, *C('dock.enabled', False), False),
               Seg('什么时候出现', None, [('auto', '鼠标碰到下沿'), ('always', '一直在')], *C('dock.mode', 'auto'), 'auto').when(dock_on),
+              Seg('显示哪些程序', '固定在程序坞的图标一直都在', [('all', '全部'), ('workspace', '当前工作区')], *C('dock.scope', 'all'), 'all').when(dock_on),
               Switch('空工作区自动显示', '自动隐藏模式下，当前工作区没有窗口时自动浮出', *C('dock.show_empty', True), True).when(lambda: dock_on() and B.ncfg_get('dock.mode', 'auto') == 'auto'),
               Step('图标大小', None, 28, 80, *C('dock.size', 46), 46, step=2, suffix=' px').when(dock_on),
               Step('图标间距', None, 4, 28, *C('dock.gap', 10), 10, step=2, suffix=' px').when(dock_on),
@@ -1047,7 +1070,7 @@ CATEGORIES = [
     ('home', '首页', 'home', [('home', '首页', SP.page_home)]),
     ('look', '外观与主题', 'palette', [('theme', '主题与色盘', CP.page_theme), ('style', '整体风格', page_style), ('wallpaper', '静态壁纸', page_wallpaper), ('we', '动态壁纸', page_we)]),
     ('bar', '顶栏', 'bar', [('parts', '各个部分', Parts), ('bar', '样式与尺寸', page_bar), ('monitors', '多屏布局', CP.page_monitors), ('custom', '自定义组件', page_custom)]),
-    ('win', '窗口与工作区', 'window', [('glass', '透明与模糊', page_glass), ('niri', '边框与间距', page_niri), ('rules', '窗口规则', CP.page_rules), ('columns', '排列与鼠标', page_columns), ('motion', '动画与手感', page_motion)]),
+    ('win', '窗口与工作区', 'window', [('glass', '透明与模糊', page_glass), ('niri', '边框与间距', page_niri), ('rules', '窗口规则', CP.page_rules), ('columns', '排列与鼠标', page_columns), *([] if B.UMBRIEL else [('switch', '切换窗口', page_switch)]), ('motion', '动画与手感', page_motion)]),
     ('desktop', '桌面组件', 'grid', [('noti', '通知', page_notifications), ('dock', '程序坞与 OSD', page_dock), ('launcher', '启动器', page_launcher), ('lock', '锁屏', CP.page_lock), ('tools', '截图、录屏与 AI', page_tools)]),
     ('net', '网络与蓝牙', 'wifi', [('wifi', 'Wi‑Fi 与网络', SP.page_wifi), ('bt', '蓝牙', SP.page_bt)]),
     ('av', '声音与显示', 'speaker', [('sound', '声音', SP.page_sound), ('display', '显示与夜间模式', SP.page_display)]),

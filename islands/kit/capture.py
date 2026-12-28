@@ -15,6 +15,8 @@ from pathlib import Path
 
 import cairo
 
+import desk
+
 SWAP = {0x34324258, 0x34324241}              # XB24, AB24: red and blue the other way round
 PLAIN = {0, 1}                               # ARGB8888, XRGB8888
 
@@ -135,6 +137,7 @@ def output(name, cursor=False, wait=3.0):
 # it takes: later rules win, and "screencast" still keeps them out of recordings. The password card is never let in.
 RULES = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'niri'
 SHOT = RULES / 'archipel-shot.kdl'
+EVERY = '^(clock|media|notion|status|tray|grok|menu|osd|dock|launcher)-island$|^ruler-panel$|^desk-settings$'
 HIDE = RULES / 'archipel-hide.kdl'                          # there while the islands of the bar are kept out too
 
 
@@ -147,6 +150,8 @@ def islands():
     return '^((%smenu|osd|dock|launcher)-island|ruler-panel|desk-settings)$' % of_bar
 
 
+UMBRIEL = desk.CONF / 'archipel-shot.toml'               # the same for Umbriel, see umbriel/archipel.toml
+HYPR_SHOT = desk.HYPR_CONF / 'archipel-shot.lua'         # the same for Hyprland, see hyprland/archipel.lua
 _last = [-9.0]                                             # when the islands were hidden again
 
 
@@ -185,6 +190,37 @@ def _reload(wait=0.0):
 def with_islands():
     """While this lasts, captures show the islands that are open. Costs nothing when there are none."""
     changed = False
+    if desk.hyprland():
+        try:
+            if desk.ruled() and any(re.match(EVERY, x['namespace']) for x in _tell('Layers')['Ok']['Layers']):
+                changed = True
+                HYPR_SHOT.write_text('-- Only for the moment of a screenshot; may be deleted.\n'
+                                     'hl.layer_rule({ name = "archipel-shot-reveal", match = { namespace = "%s" }, no_screen_share = false })\n' % EVERY)
+                _tell({'Action': {'LoadConfigFile': {'path': None}}})
+                time.sleep(.08)
+        except (OSError, KeyError, ValueError, TypeError):
+            pass
+        try:
+            yield
+        finally:
+            if changed:
+                tidy()
+        return
+    if desk.umbriel():
+        try:
+            if desk.ruled() and any(re.match(EVERY, x['namespace']) for x in _tell('Layers')['Ok']['Layers']):
+                changed = True
+                UMBRIEL.write_text('# Only for the moment of a screenshot; may be deleted.\n[[layer_rule]]\nmatch.namespace = "%s"\nblock_capture = false\n' % EVERY)
+                _tell({'Action': {'LoadConfigFile': {'path': None}}})
+                time.sleep(.05)                            # a picture without them may be under way
+        except (OSError, KeyError, ValueError, TypeError):
+            pass
+        try:
+            yield
+        finally:
+            if changed:
+                tidy()
+        return
     try:
         layers, hidden = _tell('Layers')['Ok']['Layers'], islands()
         if any(re.match(hidden, x['namespace']) for x in layers) and SHOT.name in (RULES / 'archipel.kdl').read_text():
@@ -204,6 +240,22 @@ def with_islands():
 
 def tidy():
     """Hide the islands again; also at the start, should the last one have been cut short."""
+    if desk.hyprland():
+        if HYPR_SHOT.exists():
+            HYPR_SHOT.unlink(missing_ok=True)
+            try:
+                _tell({'Action': {'LoadConfigFile': {'path': None}}})
+            except (OSError, ValueError):
+                pass
+        return
+    if desk.umbriel():
+        if UMBRIEL.exists():
+            UMBRIEL.unlink(missing_ok=True)
+            try:
+                _tell({'Action': {'LoadConfigFile': {'path': None}}})
+            except (OSError, ValueError):
+                pass
+        return
     if SHOT.exists():
         try:
             _last[0] = time.monotonic()

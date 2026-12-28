@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'kit'))
+import desk  # noqa: E402
 import kit  # noqa: E402
 
 import gi  # noqa: E402
@@ -25,6 +26,8 @@ from gi.repository import Gio, GLib, GLibUnix, Gst  # noqa: E402
 
 NOTE = kit.RUN / 'recording.json'
 CAST = 'org.gnome.Mutter.ScreenCast'
+DOOR = 'org.freedesktop.portal.Desktop'
+LEAVE = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'archipel/record-leave'      # not to be asked every time
 
 
 class Recorder:
@@ -164,6 +167,57 @@ class Recorder:
             subprocess.Popen(['xdg-open', str(what)], start_new_session=True)
 
 
+class ByPortal(Recorder):
+    """The same through the desktop portal, for Umbriel: it asks which screen, the first time."""
+    fd = -1
+
+    def ask(self, method, kinds, *args, **options):
+        """Call it and wait for what the portal's answer says."""
+        self.n = getattr(self, 'n', 0) + 1
+        token, got, loop = 'archipel%d_%d' % (os.getpid(), self.n), [], GLib.MainLoop()
+        path = '/org/freedesktop/portal/desktop/request/%s/%s' % (self.bus.get_unique_name()[1:].replace('.', '_'), token)
+        hear = self.bus.signal_subscribe(DOOR, 'org.freedesktop.portal.Request', 'Response', path, None, Gio.DBusSignalFlags.NONE,
+                                         lambda *a: (got.append(a[5].unpack()), loop.quit()))
+        options['handle_token'] = GLib.Variant('s', token)
+        self.bus.call_sync(DOOR, '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.ScreenCast', method,
+                           GLib.Variant('(%sa{sv})' % kinds, (*args, options)), None, Gio.DBusCallFlags.NONE, 10000, None)
+        limit = GLib.timeout_add_seconds(120, loop.quit)
+        if not got:
+            loop.run()
+        self.bus.signal_unsubscribe(hear)
+        if got:
+            GLib.source_remove(limit)
+        if not got or got[0][0] or self.stopping:
+            raise OSError('没有选要录的屏幕')
+        return got[0][1]
+
+    def run(self):
+        self.session = self.ask('CreateSession', '', session_handle_token=GLib.Variant('s', 'archipel%d' % os.getpid()))['session_handle']
+        more = dict(types=GLib.Variant('u', 1), cursor_mode=GLib.Variant('u', 2), persist_mode=GLib.Variant('u', 2))
+        if LEAVE.exists():
+            more['restore_token'] = GLib.Variant('s', LEAVE.read_text().strip())
+        self.ask('SelectSources', 'o', self.session, **more)
+        got = self.ask('Start', 'os', self.session, '')
+        if got.get('restore_token'):
+            LEAVE.parent.mkdir(parents=True, exist_ok=True)
+            with open(LEAVE, 'w', opener=lambda p, f: os.open(p, f, 0o600)) as f:
+                f.write(got['restore_token'])
+        out, fds = self.bus.call_with_unix_fd_list_sync(DOOR, '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.ScreenCast', 'OpenPipeWireRemote',
+                                                        GLib.Variant('(oa{sv})', (self.session, {})), None, Gio.DBusCallFlags.NONE, 5000, None, None)
+        self.fd = fds.get(out.unpack()[0])
+        GLib.timeout_add_seconds(8, lambda: self.fail('没有收到画面') if self.began is None else False)
+        self.record(got['streams'][0][0])
+        self.loop.run()
+        return self.finish()
+
+    def describe(self, node, coder):
+        text = super().describe(node, coder)
+        return text and text.replace('pipewiresrc ', 'pipewiresrc fd=%d ' % os.dup(self.fd), 1)
+
+    def call(self, path, interface, method, args=None):       # finish() ends the session
+        self.bus.call_sync(DOOR, path, 'org.freedesktop.portal.Session', 'Close', None, None, Gio.DBusCallFlags.NONE, 5000, None)
+
+
 def main():
     lock = kit.only_one('record')
     if lock is None:
@@ -180,7 +234,7 @@ def main():
         part = x, y, max(0, mode['width'] - x - w), max(0, mode['height'] - y - h)
         part = None if part == (0, 0, 0, 0) else part
     try:
-        return Recorder(words[0], part).run()
+        return (ByPortal if desk.foreign() else Recorder)(words[0], part).run()
     except (GLib.Error, OSError, KeyError, ValueError) as e:
         NOTE.unlink(missing_ok=True)
         subprocess.run(['notify-send', '-a', '录屏', '-u', 'critical', '没有录成', str(e)[:200]])

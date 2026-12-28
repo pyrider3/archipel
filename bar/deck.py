@@ -57,7 +57,8 @@ def put(snap, picture, x, y, scale, size=1.0):
 class Pictures:
     """The windows, small and alive, from livewin. What was seen last is kept, so that it is there at once the next time."""
 
-    def __init__(self):
+    def __init__(self, shrink=SHRINK):
+        self.shrink = shrink
         self.seen, self.ids, self.proc, self.mem, self.path, self.marks, self.n = {}, [], None, None, None, {}, 0
 
     def want(self, ids):
@@ -72,8 +73,12 @@ class Pictures:
         self.n += 1
         self.path = '%s/%d-%d' % (SHARE, os.getpid(), self.n)
         try:
-            self.proc = subprocess.Popen([str(LIVE), self.path, str(SHRINK), '30', *map(str, ids)], stdin=subprocess.PIPE,
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, LIVEWIN_CARD='1'))
+            env = dict(os.environ, LIVEWIN_CARD='1')
+            ns = os.environ.get('NIRI_SOCKET') or ''
+            if os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') and (not ns or 'archipel/niri-' in ns):
+                env['LIVEWIN_HEX'] = '1'
+            self.proc = subprocess.Popen([str(LIVE), self.path, str(self.shrink), '30', *map(str, ids)], stdin=subprocess.PIPE,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         except OSError:
             self.proc = None
 
@@ -258,7 +263,8 @@ class Deck:
                         s.fly = 0.0                        # it goes up and away, and comes back as the last one
                     elif not down and depth == 0:
                         s.d.snap(0)                        # it comes down from where it went
-                        s.y.x, s.y.v, s.fly = -48.0, 0.0, None
+                        s.y.x, s.y.v = s.up if s.fly is not None else -48.0, 0.0     # it may still be on its way up: then from there
+                        s.fly, s.up = None, 0.0
                         s.a.snap(1)
                 s.d.t = float(depth)
         self.current, self.order = here['id'], order
@@ -908,7 +914,7 @@ class Field(Gtk.Widget):
             self.go(snap, bar, d, scale)
             for x, y, w, h, r, _m in d.shapes(boxes):
                 snap.push_rounded_clip(rounded(x, y, w, h, r))
-                snap.append_color(rgba(bar.settings.colors['surface']) if black else rgba('#f7f8fc' if d.light else '#15161c', .93), rect(x, y, w, h))
+                snap.append_color(rgba(bar.settings.colors['surface']) if black else rgba('#f7f8fc' if d.light else '#15161c', P.VEIL + .05), rect(x, y, w, h))
                 snap.pop()
             snap.restore()
         snap.save()

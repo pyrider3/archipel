@@ -19,6 +19,10 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve
 # commands of the user's own components find ours, whatever this was started from
 os.environ['PATH'] = '%s:%s:%s' % (Path(__file__).resolve().parents[1] / 'bin', Path.home() / '.local/bin', os.environ.get('PATH', '/usr/bin'))
 
+import desk  # noqa: E402
+
+desk.adopt()      # before GTK opens the display: it reads then what it is to leave alone
+
 import fcntl  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
@@ -921,6 +925,8 @@ class Host:
     def captures(self):
         """Whether recordings and shared screens show the islands of the bar (niri/archipel-hide.kdl): only while the bar draws their
         glass. In every other look they take pictures of the screen, and must not find themselves in them."""
+        if desk.foreign():                                 # there they always take them (umbriel/archipel.toml, hyprland/archipel.lua)
+            return
         rules = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'niri'
         file, seen = rules / 'archipel-hide.kdl', self.settings.bar['face'] == 'fused' and self.settings.glass in pane.MELTING and pane.melts() and not self.settings.framed
         try:

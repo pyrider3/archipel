@@ -283,12 +283,6 @@ def page_rules(app):
 
 
 # ================================================================== 4. Lock Screen
-LOCK_STYLES = [
-    ('grok', 'Grok Bot 守门小队'),
-    ('zihui', '字绘锁屏（动态字画）'),
-    ('hyprlock', '经典极简（Hyprlock）'),
-]
-
 LOCK_FORMATS = [
     ('%H:%M', '24 小时（23:05）'),
     ('%H:%M:%S', '24 小时带秒（23:05:42）'),
@@ -298,13 +292,8 @@ LOCK_FORMATS = [
 
 
 def page_lock(app):
-    cur_style = lambda: str(B.ncfg_get('lockscreen.style', 'grok') or 'grok')
-    is_grok = lambda: cur_style() == 'grok'
-    is_zihui = lambda: cur_style() == 'zihui'
-    is_hypr = lambda: cur_style() == 'hyprlock'
-    uses_bg = lambda: cur_style() in ('grok', 'hyprlock')
-    is_wall = lambda: uses_bg() and B.ncfg_get('lockscreen.bg_source', 'wallpaper') != 'solid'
-    is_solid = lambda: uses_bg() and B.ncfg_get('lockscreen.bg_source', 'wallpaper') == 'solid'
+    is_wall = lambda: B.ncfg_get('lockscreen.style', 'hyprlock') != 'zihui' and B.ncfg_get('lockscreen.bg_source', 'wallpaper') != 'solid'
+    is_solid = lambda: B.ncfg_get('lockscreen.style', 'hyprlock') != 'zihui' and B.ncfg_get('lockscreen.bg_source', 'wallpaper') == 'solid'
     known_fmts = {'%H:%M', '%H:%M:%S', '%I:%M %p'}
 
     def fmt_get():
@@ -316,50 +305,28 @@ def page_lock(app):
             return True
         return B.ncfg_set('lockscreen.clock_format', v)
 
-    def preview_lock():
-        st = cur_style()
-        if st == 'hyprlock':
-            test_lock()
-            return
-        try:
-            subprocess.Popen([str(B.ROOT / 'bin/archipel-lock'), '--preview', st], start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            app.toast('正在打开锁屏预览（按 Esc 退出）…')
-        except OSError:
-            app.toast('无法启动锁屏预览')
-
     def test_lock():
         try:
-            subprocess.Popen([str(B.ROOT / 'bin/archipel-lock')], start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            app.toast('正在进入锁屏…')
+            subprocess.Popen([str(B.ROOT / 'bin/archipel-lock')], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            app.toast('正在启动锁屏…')
         except OSError:
             app.toast('无法启动 archipel-lock')
 
+    def zihui():
+        return B.ncfg_get('lockscreen.style', 'hyprlock') == 'zihui'
+
+    def plain():
+        return not zihui()
+
     return Page(
         '锁屏',
-        Section('锁屏风格', '原生锁屏基于 Gtk4SessionLock + PAM，异常时自动无缝回退 swaylock 兜底'),
+        Section('样式', '字绘：屏幕碎成字，聚成壁纸和时间，密码对了再拼回来（和 Win+P 是同一个）。锁着时不显示消息内容、日程和窗口标题'),
         Group(
-            Choice('锁屏界面风格', '切换后立即生效，点下方「安全预览」可免锁屏直接体验', LOCK_STYLES, *C('lockscreen.style', 'grok'), 'grok'),
+            Seg('锁屏样式', None, [('zihui', '字绘'), ('hyprlock', '简洁')], *C('lockscreen.style', 'hyprlock'), 'hyprlock'),
         ),
-        Section('Grok Bot 守门小队', '小队成员趴在毛玻璃密码框上实时值守，输入密码时捂眼回避，输错会摇头震惊').when(is_grok),
+        Section('背景与模糊（简洁样式）', '修改模糊度或亮度后，后台会话服务会在 1 秒内重新生成锁屏底图').when(plain),
         Group(
-            Step('守门员数量上限', '居中主 Bot + 两侧按活跃度排布的成员', 1, 9, *C('lockscreen.grok_squad_max', 7), 7, step=1, suffix=' 位'),
-            Switch('输入密码时捂眼防偷看', '打字时波浪式捂眼，偶有一位悄悄偷看', *C('lockscreen.grok_cover_eyes', True), True),
-            Switch('显示锁屏音乐卡片', '播放音乐时在左下角显示封面、进度条与切歌按钮', *C('lockscreen.grok_show_media', True), True),
-            Switch('显示实时天气', '在日期旁显示当前天气与气温', *C('lockscreen.grok_show_weather', True), True),
-            Switch('显示下一条日程', '在时钟下方显示今日下个未完成日程', *C('lockscreen.grok_show_schedule', True), True),
-        ).when(is_grok),
-        Section('字绘锁屏选项', '两万五千个动态汉字绘出壁纸与你的一天；直接打字弹出密码框，Tab 切换画布').when(is_zihui),
-        Group(
-            Seg('默认字绘画布', None, [('wall', '当前壁纸'), ('cover', '专辑封面'), ('screen', '冻屏画面')], *C('lockscreen.zihui_source', 'wall'), 'wall'),
-            Switch('音乐频谱律动', '播放音乐时字绘随音频频谱起伏发光', *C('lockscreen.zihui_spectrum', True), True),
-            Switch('敲键文字涟漪', '每敲一个密码键从输入框向外扩散字浪涟漪', *C('lockscreen.zihui_key_ripple', True), True),
-            Text('密码框占位提示', None, *C('lockscreen.placeholder', '输入密码'), '输入密码'),
-        ).when(is_zihui),
-        Section('背景与模糊', '修改模糊度或亮度后，后台会话服务会在 1 秒内重新生成锁屏底图').when(uses_bg),
-        Group(
-            Seg('锁屏背景来源', None, [('wallpaper', '当前壁纸（模糊）'), ('solid', '纯色背景')], *C('lockscreen.bg_source', 'wallpaper'), 'wallpaper'),
+            Seg('锁屏背景来源', None, [('wallpaper', '当前壁纸（模糊）'), ('solid', '纯色背景')], *C('lockscreen.bg_source', 'wallpaper'), 'wallpaper').when(plain),
             Step('壁纸模糊强度', '0 为不模糊', 0, 36, *C('lockscreen.blur', 14), 14, step=2, suffix=' px').when(is_wall),
             Step('壁纸亮度', '数值越低越暗，时间文字越醒目', 15, 100, *C('lockscreen.brightness', 72), 72, step=5, suffix='%').when(is_wall),
             ColorPick(
@@ -370,21 +337,20 @@ def page_lock(app):
                 reset=lambda: B.ncfg_set('lockscreen.bg_color', '#0e0f16'),
                 pick=TE.pick_screen_color,
             ).when(is_solid),
-        ).when(uses_bg),
-        Section('时钟与信息', '控制锁屏界面的时间字号、格式、欢迎语和提示词').when(uses_bg),
+        ),
+        Section('时钟与信息（简洁样式）', '时间字号、格式、欢迎语和提示词，只对简洁样式起作用').when(plain),
         Group(
             Choice('时钟格式', None, LOCK_FORMATS, fmt_get, fmt_set, '%H:%M'),
             Text('自定义时间格式', '标准 strftime 语法，如 %H:%M · %a', *C('lockscreen.clock_format', '%H:%M'), '%H:%M').when(lambda: fmt_get() == 'custom'),
             Step('时钟字号', None, 48, 160, *C('lockscreen.clock_size', 96), 96, step=4, suffix=' px'),
             Switch('显示日期与星期', None, *C('lockscreen.show_date', True), True),
-            Switch('显示键盘布局提示', None, *C('lockscreen.show_layout', True), True).when(is_hypr),
-            Text('欢迎语 / 签名', '显示在密码框下方，留空则显示默认状态', *C('lockscreen.greeting', ''), '例如：欢迎回来'),
+            Switch('显示键盘布局提示', None, *C('lockscreen.show_layout', True), True),
+            Text('欢迎语 / 签名', '显示在密码框上方，留空不显示', *C('lockscreen.greeting', ''), '例如：欢迎回来'),
             Text('密码框占位提示', None, *C('lockscreen.placeholder', '输入密码'), '输入密码'),
-        ).when(uses_bg),
+        ).when(plain),
         Section('预览与自动锁屏'),
         Group(
-            Button('安全预览锁屏', '全屏演示当前原生锁屏，按 Esc 退出（输 wrong 可看摇头动画）', '安全预览', preview_lock).when(lambda: not is_hypr()),
-            Button('立即测试锁屏', '直接进入真实锁屏界面，输入登录密码解锁', '立即锁屏', test_lock),
+            Button('立即测试锁屏', '直接进入锁屏界面，输入登录密码解锁', '锁屏预览', test_lock),
             Item('自动锁屏与睡眠前锁屏策略', '在「输入与电源 → 电源与电池」中统一管理', None,
                  [('去设置', lambda: app.go('power'), False)], on_click=lambda: app.go('power')),
         ),

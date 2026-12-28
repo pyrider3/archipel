@@ -548,7 +548,7 @@ class Glass:
             self.gone()
             fill = rgba(settings.colors['surface']).copy()
             if settings.glass in ('light', 'dark'):
-                fill = rgba('#f7f8fc' if light else '#15161c', .88).copy()
+                fill = rgba('#f7f8fc' if light else '#15161c', P.VEIL).copy()
             self.fill(snap, pieces, more, top, fill, True)
         if self.drop.there:
             self.drop.draw(snap, settings.colors['accent'])

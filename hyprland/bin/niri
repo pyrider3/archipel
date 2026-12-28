@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""The part of `niri msg` that archipel's commands use, for Hyprland systems without niri. Asks hyprland/bridge.py."""
+import json
+import os
+import socket
+import sys
+
+
+def main(words):
+    if words[:1] != ['msg']:
+        print('This is only a stand-in of archipel for `niri msg`.', file=sys.stderr)
+        return 1
+    plain = [w for w in words[1:] if w not in ('--json', '-j')]
+    name = lambda w: ''.join(p.title() for p in w.split('-'))
+    if not plain:
+        return 1
+    if plain[0] == 'action':
+        what, i, rest = {}, 0, plain[2:]
+        ids = {'--id': 'id', '--window-id': 'window_id', '--focus': 'focus'}
+        while i < len(rest):
+            if rest[i] in ids:
+                v = rest[i + 1]
+                what[ids[rest[i]]] = v == 'true' if v in ('true', 'false') else int(v)
+                i += 2
+            elif rest[i] in ('-s', '--skip-confirmation'):
+                what['skip_confirmation'] = True
+                i += 1
+            else:
+                what['reference'] = {'Index': int(rest[i])} if rest[i].isdigit() else {'Name': rest[i]}
+                i += 1
+        q = {'Action': {name(plain[1]): what}}
+    else:
+        q = name(plain[0])
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(os.environ['NIRI_SOCKET'])
+        s.sendall((json.dumps(q) + '\n').encode())
+        lines = s.makefile()
+        d = json.loads(lines.readline())
+        if 'Err' in d:
+            print(d['Err'], file=sys.stderr)
+            return 1
+        if q == 'EventStream':
+            for line in lines:
+                print(line, end='', flush=True)
+        elif isinstance(d['Ok'], dict):
+            print(json.dumps(next(iter(d['Ok'].values())), ensure_ascii=False))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, KeyError, ValueError, IndexError) as e:
+        print('niri (archipel): %s' % e, file=sys.stderr)
+        sys.exit(1)

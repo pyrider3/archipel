@@ -13,6 +13,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
+import desk
 import kit
 from gi.repository import Gio, GLib
 from live import STATE, Bus, follow, niri, on_change
@@ -271,7 +272,7 @@ class Facts:
             return
         argv = ['gtk-launch', info.get_id()]
         try:                                                   # in a unit of its own: it neither ends with us nor counts as ours
-            subprocess.Popen(['systemd-run', '--user', '--quiet', '--collect', '--property=ExitType=cgroup', '--', *argv], start_new_session=True,
+            subprocess.Popen(['systemd-run', '--user', '--quiet', '--collect', '--property=ExitType=cgroup', *desk.along(), '--', *argv], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

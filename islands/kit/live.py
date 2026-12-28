@@ -9,6 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import desk
+
+desk.adopt()
+
 RUN = Path(os.environ.get('XDG_RUNTIME_DIR') or '/run/user/%d' % os.getuid())
 STATE = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
 _made = set()

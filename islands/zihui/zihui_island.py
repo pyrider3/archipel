@@ -96,12 +96,15 @@ class Zihui(Gtk.Widget):
         self.ripples, self.fresh, self.bars = [], [0.0] * 24, [0.0] * 24
         self.at, self.moved, self.drag, self.rolled, self.boxes = None, -9.0, None, 0.0, {}
         self.W, self.H, self.scale, self.Z, self.output, self.left = 1755.0, 1097.0, 1.75, (2106.0, 1316.0), None, False
-        self.last, self.dnd, self.trouble, self.font = None, False, 0, {}
+        self.last, self.dnd, self.trouble, self.font, self.last_picture = None, False, 0, {}, None
         self.frames = kit.Frames(self, self.step, lambda: .0125 if self.lively else .030)
         self.lively = True
         self.build()
-        self.listener = kit.Listener('zihui', self.heard)
+        self.listen()
         GLib.timeout_add_seconds(5, self.look)
+
+    def listen(self):
+        self.listener = kit.Listener('zihui', self.heard)
 
     def build(self):
         self.win = kit.layer(self.app, 'zihui-island', 'tl', 'OVERLAY')
@@ -182,7 +185,7 @@ class Zihui(Gtk.Widget):
         self.shot = None
         if self.gl:
             self.gl.forget()
-        self.picture = self.next = None
+        self.picture = self.next = self.last_picture = None
         tidy()
 
     def look(self):
@@ -518,10 +521,18 @@ class Zihui(Gtk.Widget):
                 note('could not draw: see zihui-error.txt')
                 self.app.quit()
 
+    def home(self):
+        """What the graphics context belongs to. The lock screen (zihui_lock.py) changes its window and takes the display."""
+        return self.win.get_surface()
+
+    def loose(self):
+        """How far the letters are out of their places, 0 to 1."""
+        return math.sin(math.pi * self.swap) if self.swap else 0.0
+
     def begin(self):
         """The first picture of this time: everything goes to the graphics card."""
         if self.gl is None:
-            self.gl = Letters(self.win.get_surface())
+            self.gl = Letters(self.home())
         g = self.gl
         if self.shot is not None:
             g.load('SC', self.shot.get_width(), self.shot.get_height(), surface_bytes(self.shot), 'cairo')
@@ -548,8 +559,8 @@ class Zihui(Gtk.Widget):
         elif self.swap == 0:
             self.write()
         ease = self.open_
-        t = self.gl.picture(round(self.W * self.scale), round(self.H * self.scale), dict(
-            T=self.t % 4000, open=ease, play=clamp(self.play.x), lens=clamp(self.lens.x, 0, 1.1), swap=math.sin(math.pi * self.swap) if self.swap else 0.0,
+        t = self.last_picture = self.gl.picture(round(self.W * self.scale), round(self.H * self.scale), dict(
+            T=self.t % 4000, open=ease, play=clamp(self.play.x), lens=clamp(self.lens.x, 0, 1.1), swap=self.loose(),
             mt=(lambda v: v if self.shown else 1 - v)(self.mixing * self.mixing * (3 - 2 * self.mixing)), M=(self.mx.x, self.my.x), O=self.where, Z=self.Z,
             RP=[v for r in (*self.ripples, *[(0, 0, 0, 0)] * 3)[:3] for v in r], SP=self.bars))
         s.append_texture(t, Graphene.Rect().init(0, 0, t.get_width() / self.scale, t.get_height() / self.scale))
