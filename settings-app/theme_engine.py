@@ -139,6 +139,17 @@ def current_palette_id():
     return B.ncfg_get('theme.palette', 'default') or 'default'
 
 
+def pure_black_get():
+    return bool(B.ncfg_get('theme.pure_black_dark', True))
+
+
+def pure_black_set(on):
+    v = bool(on)
+    ok1 = B.ncfg_set('theme.pure_black_dark', v)
+    ok2 = B.ncfg_set('theme.keep_pure_black', v)
+    return ok1 and ok2
+
+
 def apply_palette(pid):
     """Apply a built-in Noctalia/DMS palette preset cleanly."""
     p = PALETTE_BY_ID.get(pid)
@@ -147,6 +158,7 @@ def apply_palette(pid):
     _write_palette_json(p['dark'], p['light'])
     B.ncfg_set('theme.palette', pid)
     B.ncfg_set('theme.pure_black_dark', bool(p['pure_black']))
+    B.ncfg_set('theme.keep_pure_black', bool(p['pure_black']))
     # Clear per-channel manual overrides so the chosen preset takes effect immediately
     B.ncfg_set('colors', {})
     # Release pinned desk-style accent so islands follow the palette
@@ -403,3 +415,68 @@ def system_scheme_set(mode, sync_shell=None):
         B.ncfg_set('theme.shell_mode', 'dark' if dark else 'light')
         B.json_set(STYLE_FILE, 'mode', 'auto' if sync_sys else ('dark' if dark else 'light'))
     return ok_g or True
+
+
+STYLE_PART_META = [
+    ('bar', '顶栏', '连体玻璃顶栏、工作区卡片堆、纯文字浮板与标尺'),
+    ('bar_islands', '顶栏展开浮岛', '时钟、日程、媒体、状态、托盘、工作区面板与 Grok'),
+    ('dock', '程序坞 (Dock)', '屏幕底部程序坞与图标悬停提示'),
+    ('osd', '音量与亮度弹窗', '按键调节音量/亮度时弹出的胶囊'),
+    ('launcher', '启动器', '应用、窗口与文件搜索框'),
+    ('switch', '窗口切换器', 'Win + Tab / Alt + Tab 切换面板与条状玻璃'),
+    ('notif', '通知弹窗', '新通知气泡、铃铛堆叠与通知中心'),
+    ('menu', '菜单与密码框', '电源菜单、右键菜单与管理员认证弹窗'),
+]
+STYLE_CHOICES = [('auto', '跟随全局'), ('black', '纯色'), ('liquid', '通透液态'), ('material', 'Material')]
+STYLE_LABELS = dict(STYLE_CHOICES)
+
+
+def part_style_get(part):
+    parts = B.json_get(STYLE_FILE, 'parts', None)
+    if isinstance(parts, dict):
+        v = parts.get(part)
+        if v == 'glass':
+            return 'liquid'
+        if v in ('black', 'liquid', 'material'):
+            return v
+    return 'auto'
+
+
+def part_style_set(part, value):
+    parts = B.json_get(STYLE_FILE, 'parts', None)
+    parts = dict(parts) if isinstance(parts, dict) else {}
+    if value in ('black', 'liquid', 'material'):
+        parts[part] = value
+    else:
+        parts.pop(part, None)
+    ok = B.json_set(STYLE_FILE, 'parts', parts)
+    if part == 'bar' and ok:
+        eff = value if value in ('black', 'liquid', 'material') else B.json_get(STYLE_FILE, 'style', 'black')
+        B.ncfg_set('bar.default.capsule_opacity', .5 if eff == 'liquid' else 1.0)
+    return ok
+
+
+def part_style_reset_all():
+    return B.json_set(STYLE_FILE, 'parts', {})
+
+
+def any_liquid_style():
+    if B.json_get(STYLE_FILE, 'style', 'black') in ('liquid', 'glass'):
+        return True
+    parts = B.json_get(STYLE_FILE, 'parts', None)
+    return isinstance(parts, dict) and any(v in ('liquid', 'glass') for v in parts.values())
+
+
+def part_style_badges():
+    parts = B.json_get(STYLE_FILE, 'parts', None)
+    if not isinstance(parts, dict):
+        return ['全部跟随全局']
+    names = dict((k, n) for k, n, _ in STYLE_PART_META)
+    out = []
+    for k, _, _ in STYLE_PART_META:
+        v = parts.get(k)
+        if v == 'glass':
+            v = 'liquid'
+        if v in ('black', 'liquid', 'material'):
+            out.append('%s: %s' % (names[k].split(' (')[0], STYLE_LABELS[v]))
+    return out[:3] + (['+%d 项' % (len(out) - 3)] if len(out) > 3 else []) if out else ['全部跟随全局']

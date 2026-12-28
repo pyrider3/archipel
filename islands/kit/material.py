@@ -91,30 +91,90 @@ def container(rgb, dark):
     return tone(h, c, 30 if dark else 90), tone(h, c, 90 if dark else 20), tone(h, min(hue(rgb)[1], .15), 80 if dark else 40)
 
 
-_seen = dict(at=-9.0, d={}, gio=None, dark=False, col_accent=None)
+_seen = dict(at=-9.0, mt=None, d={}, gio=None, dark=False, col_accent=None)
 SETTINGS_FILE = Path.home() / '.config/archipel/settings.json'
 
+PARTS = ('bar', 'bar_islands', 'dock', 'osd', 'launcher', 'switch', 'notif', 'menu')
+_PROC_PART = {
+    'bar': 'bar',
+    'clock_island': 'bar_islands',
+    'media_island': 'bar_islands',
+    'status_island': 'bar_islands',
+    'notion_island': 'bar_islands',
+    'tray_island': 'bar_islands',
+    'ruler_panel': 'bar_islands',
+    'grok_island': 'bar_islands',
+    'dock_island': 'dock',
+    'osd_island': 'osd',
+    'launcher_island': 'launcher',
+    'switch_island': 'switch',
+    'notifd': 'notif',
+    'menu_island': 'menu',
+    'card': 'menu',
+    'agent': 'menu',
+}
 
-def look():
-    """(is the Material style chosen, dark?, the accent chosen in the settings or None); looked up once a second."""
+
+def norm_style(v):
+    if v == 'glass':
+        return 'liquid'
+    return v if v in ('black', 'liquid', 'material') else 'black'
+
+
+def part_for_process(argv0=None):
+    import sys
+    try:
+        return _PROC_PART.get(Path(argv0 if argv0 is not None else sys.argv[0]).stem)
+    except (IndexError, TypeError, ValueError):
+        return None
+
+
+def _read_style_dict(force=False):
     now = time.monotonic()
-    if now - _seen['at'] > 1:
-        _seen['at'] = now
+    try:
+        mt = STYLE_FILE.stat().st_mtime_ns
+    except OSError:
+        mt = None
+    if force or mt != _seen['mt'] or now - _seen['at'] > 1.0:
+        _seen['at'], _seen['mt'] = now, mt
         try:
             d = json.loads(STYLE_FILE.read_text())
             _seen['d'] = d if isinstance(d, dict) else {}
         except (OSError, ValueError):
-            pass
+            _seen['d'] = {}
+    return _seen['d']
+
+
+def style_of(part=None, data=None, force=False):
+    """Effective material style ('black' | 'liquid' | 'material') for a given area (or current process)."""
+    d = data if isinstance(data, dict) else _read_style_dict(force=force)
+    base = norm_style(d.get('style', 'black'))
+    p = part if part is not None else part_for_process()
+    if p:
+        parts = d.get('parts')
+        if isinstance(parts, dict):
+            ov = parts.get(p)
+            if ov in ('black', 'liquid', 'glass', 'material'):
+                return norm_style(ov)
+    return base
+
+
+def look(part=None):
+    """(is the Material style chosen for this area, dark?, the accent chosen in the settings or None)."""
+    now = time.monotonic()
+    was_at = _seen['at']
+    d = _read_style_dict()
+    if _seen['at'] != was_at or now - was_at > 1.0:
         try:
             col = json.loads(SETTINGS_FILE.read_text()).get('colors')
             a = col.get('accent') if isinstance(col, dict) else None
             _seen['col_accent'] = a if isinstance(a, str) and a.startswith('#') and len(a) == 7 else None
         except (OSError, ValueError, AttributeError):
             _seen['col_accent'] = None
-        mode = _seen['d'].get('mode')
+        mode = d.get('mode')
         _seen['dark'] = mode == 'dark' if mode in ('dark', 'light') else _system_dark()
-    own = _seen['col_accent'] or _seen['d'].get('accent')
-    return _seen['d'].get('style') == 'material', _seen['dark'], own if isinstance(own, str) and own.startswith('#') and len(own) == 7 else None
+    own = _seen['col_accent'] or d.get('accent')
+    return style_of(part, d) == 'material', _seen['dark'], own if isinstance(own, str) and own.startswith('#') and len(own) == 7 else None
 
 
 def _system_dark():

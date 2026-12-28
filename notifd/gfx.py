@@ -78,17 +78,53 @@ def hex_rgb(value, fallback):
         return fallback
 
 
+def _lum(rgb):
+    return .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2]
+
+
 # ------------------------------------------------------------------ theme
 class Theme:
     """Colours follow the theme (published by the status-capsule widget)."""
 
     def __init__(self):
         self.accent = (.21, .52, .89)
-        self.text = (.95, .95, .95)
-        self.bg = (.04, .04, .05)
+        self._text = (.95, .95, .95)
+        self._bg = (.04, .04, .05)
         self.danger = (1.0, .36, .38)
         self._read = 0.0
         self.refresh(force=True)
+
+    @property
+    def bg(self):
+        if _join['on'] and _join.get('info') and _join['info'].get('solid'):
+            return hex_rgb(_join['info']['solid'], self._bg)
+        return self._bg
+
+    @bg.setter
+    def bg(self, value):
+        self._bg = value
+
+    @property
+    def text(self):
+        if paper():
+            return self._text
+        if _join['on'] and _join.get('info'):
+            if style() == 'liquid':
+                return (.96, .965, .98)
+            light = bool(_join['info'].get('light'))
+            if (_lum(self._text) < .5) != light:
+                return INK if light else (.96, .965, .98)
+            return self._text
+        if style() == 'liquid':
+            return (.96, .965, .98) if _lum(self._text) < .5 else self._text
+        light = _lum(self._bg) > .5
+        if (_lum(self._text) < .5) != light:
+            return INK if light else (.96, .965, .98)
+        return self._text
+
+    @text.setter
+    def text(self, value):
+        self._text = value
 
     def refresh(self, force=False):
         now = time.monotonic()
@@ -656,26 +692,55 @@ _style = {'t': 0.0, 'mt': None, 'v': 'black', 'bend': 1.0, 'solid': False, 'pape
 _glass = {'ox': 0.0, 'oy': 0.0}
 
 
-def style():
-    """'black' (default) or 'liquid' (clear, refracting); looked up at most once a second. Material counts as 'liquid' too:
-    it has the same solid, round controls, on a plain ground in a colour of its own. paper() tells the two apart."""
+def style(force=False):
+    """'black' (default) or 'liquid' (clear, refracting); respects per-area overrides in style.json['parts'].
+    Material counts as 'liquid' too: it has the same solid, round controls, on a plain ground in a colour of its own."""
     now = time.monotonic()
-    if now - _style['t'] > 1.0:
+    if force or now - _style['t'] > .35:
         _style['t'] = now
+        was = _style['v']
         try:
-            mt = STYLE_FILE.stat().st_mtime
-            if mt != _style['mt']:
+            mt = STYLE_FILE.stat().st_mtime_ns
+            if force or mt != _style['mt']:
                 _style['mt'] = mt
                 d = json.loads(STYLE_FILE.read_text())
-                v, bend = d.get('style', 'black'), d.get('bend', 100)
-                _style['v'] = 'liquid' if v == 'glass' else v if v in ('black', 'liquid', 'material') else 'black'      # glass: a frosted one, until 2026
+                if not isinstance(d, dict):
+                    d = {}
+                bend = d.get('bend', 100)
+                _style['v'] = M.style_of(None, d)
                 _style['bend'] = clamp(bend / 100, 0, 2.5) if isinstance(bend, (int, float)) else 1.0
         except (OSError, ValueError):
             _style['v'] = 'black'
         _set_paper()
+        if was != _style['v']:
+            if _style['v'] == 'black':
+                _live_stop()
+                _liq.update(src=None, at=0.0, light=False, key=None)
+                for lens in list(_lenses.values()):
+                    lens.off()
+            elif _style['v'] == 'liquid' and not _style['paper'] and _warm['open']:
+                GLib.idle_add(lambda: glass_prepare(force=True) and False)
     if _flat['on'] or _style['paper']:
         return 'liquid'
     return _style['v']
+
+
+def _island_dark_override(fallback):
+    try:
+        cfg = json.loads((Path.home() / '.config/archipel/settings.json').read_text())
+        theme = cfg.get('theme') or {}
+        tone = theme.get('island_tone', 'auto')
+        if tone in ('dark', 'light'):
+            return tone == 'dark'
+        if tone == 'bar':
+            bt = (cfg.get('bar') or {}).get('default', {}).get('tone', 'auto')
+            if bt in ('dark', 'light'):
+                return bt == 'dark'
+        if theme.get('shell_mode') in ('dark', 'light'):
+            return theme['shell_mode'] == 'dark'
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return fallback
 
 
 def _set_paper():
@@ -683,6 +748,7 @@ def _set_paper():
     was, now = _style['paper'], None
     if _style['v'] == 'material':
         _on, dark, own = M.look()
+        dark = _island_dark_override(dark)
         source = own or _source()
         now = M.roles(M.from_hex(source), dark) if source else M.roles((.21, .52, .89), dark)
     if now is was:
@@ -929,7 +995,7 @@ def _by_bar():
     """Will its glass be drawn with that of the bar? Then it needs no picture of the screen."""
     try:
         bar = json.loads((Path.home() / '.config/archipel/settings.json').read_text()).get('bar', {}).get('default', {})
-        return bar.get('face') == 'fused' and _lens_lib.get('can', 0) >= 5
+        return bar.get('face') == 'fused' and _lens_lib.get('can', 0) >= 5 and M.style_of('bar') == style()
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -956,9 +1022,9 @@ def _prepare(force):
     if _join['on']:                                     # its glass is that of the bar
         _warm['open'] = True
         return True
-    if style() == 'black':
-        return False
     _warm['open'] = True
+    if style(force=True) == 'black':
+        return False
     if paper():
         return True
     if _warm['lock'].acquire(timeout=.3):               # the pointer has come to the capsule just now: its picture is on the way
@@ -1534,10 +1600,25 @@ def paper_switch(cr, x, y, w, h, k, held=0.0):
     cairo.Context.fill(cr)
 
 
+def is_light():
+    """True whenever the panel currently being drawn has a light surface (needs dark ink and light controls)."""
+    if paper():
+        return not paper()['dark']
+    if _join['on'] and _join.get('info'):
+        return bool(_join['info'].get('light'))
+    if style() == 'liquid':
+        return _liq['src'] is not None and bool(_liq['light'])
+    return _lum(THEME._bg) > .5
+
+
 def shade():
-    """0 on dark glass, 1 on light glass, in between while it changes from one to the other."""
+    """0 on dark glass/panel, 1 on light glass/panel, in between while liquid glass changes from one to the other."""
+    if paper():
+        return 0.0 if paper()['dark'] else 1.0
+    if _join['on'] and _join.get('info'):
+        return 1.0 if _join['info'].get('light') else 0.0
     if style() != 'liquid' or _liq['src'] is None:
-        return 0.0
+        return 1.0 if _lum(THEME._bg) > .5 else 0.0
     k = clamp((time.monotonic() - _liq.get('turned', -9)) / _TURN)
     return lerp(_liq.get('from', 0.0), 1.0 if _liq['light'] else 0.0, k * k * (3 - 2 * k))
 
@@ -1551,6 +1632,10 @@ def two(dark, light):
             return (*c['text'], a)
         if max(dark[:3]) < .5 and min(light[:3]) > .8:   # a control; stronger while the pointer is there
             return (*mix(c['button'], c['on_button'], .10 * clamp((a - .85) / .15) if a > .85 else 0), 1.0 if a > .6 else a)
+    if not c and style() == 'black' and is_light():
+        if max(dark[:3]) - min(dark[:3]) < .12 and max(light[:3]) - min(light[:3]) < .12 and max(dark[:3]) < .5 and min(light[:3]) > .8:
+            v = .83 if light[3] > .88 else .89           # solid light panel: give white-on-glass controls visible soft grey fill
+            return (v, v + .005, v + .015, light[3])
     k = shade()
     if k <= 0 or k >= 1:
         return light if k >= 1 else dark
@@ -1781,7 +1866,7 @@ class Lens:
         what = _lens_lib['array'](l, t, r - l, b - t, 17, 1, 1.0 if info['light'] else 0.0, 1 if solid else .72, 1, 0 if solid else 1.0 if info['light'] else .55, 0, 0, 0)
         if not lib.lens_set(self.lens, hash(surface), what, 0.0, 1, 1):
             return False
-        lib.lens_tune(self.lens, _lens_lib['tune'](*((0, 0, 1, 1) if solid else (17, 17, 6.5, 6.5)), 0, 0, .87, .8))
+        lib.lens_tune(self.lens, _lens_lib['tune'](*((0, 0, 1, 1) if solid else (17, 17, 6.5, 6.5)), 0, 0, 1.0 if solid and info['light'] else .87, .8))
         for i in {*shapes, *self.lent}:
             lib.lens_shape(self.lens, i, info['group'], _lens_lib['six'](*shapes.get(i, (0,) * 6)))
         lib.lens_lend(self.lens, 1)
@@ -1864,23 +1949,33 @@ def join(name, w=0.0, shared=False):
     j = _join
     if j['on'] and j['name'] == name and not j['left'] and abs(j['w'] - w) < .5:
         return j['info']
-    if _flat['on'] or style() not in ('liquid', 'black') or paper() or not _lens_start() or _lens_lib['can'] < 5:
+    cur_style = style(force=True)
+    if _flat['on'] or cur_style not in ('liquid', 'black') or paper() or not _lens_start() or _lens_lib['can'] < 5:
         return None
-    try:
-        if j['sock'] is None:
-            j['sock'] = socket.socket(socket.AF_UNIX)
-            j['sock'].settimeout(.2)
-            j['sock'].connect(os.path.join(os.environ.get('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid()), 'archipel/join.sock'))
-        j['sock'].sendall((json.dumps(dict(join=name, w=w)) + '\n').encode())
-        said = b''
-        while not said.endswith(b'\n'):
-            more = j['sock'].recv(4096)
-            if not more:
-                raise OSError
-            said += more
-        info = json.loads(said)
-    except (OSError, ValueError):
-        info = {}
+    info = {}
+    for _try in range(2):
+        try:
+            if j['sock'] is None:
+                j['sock'] = socket.socket(socket.AF_UNIX)
+                j['sock'].settimeout(.2)
+                j['sock'].connect(os.path.join(os.environ.get('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid()), 'archipel/join.sock'))
+            j['sock'].sendall((json.dumps(dict(join=name, w=w, style=cur_style)) + '\n').encode())
+            said = b''
+            while not said.endswith(b'\n'):
+                more = j['sock'].recv(4096)
+                if not more:
+                    raise OSError
+                said += more
+            info = json.loads(said)
+            break
+        except (OSError, ValueError):
+            info = {}
+            if j['sock'] is not None:
+                try:
+                    j['sock'].close()
+                except OSError:
+                    pass
+                j['sock'] = None
     if not info.get('ok'):
         _unjoin()
         return None
@@ -2024,7 +2119,7 @@ def ink_at(x, y, w, h):
     if paper():
         return (0.0, False) if paper()['dark'] else (1.0, True)
     if style() != 'liquid' or _liq['src'] is None or _liq.get('map') is None:
-        return 0.0, False
+        return (1.0, True) if is_light() else (0.0, False)
     if not _asker:
         _asker.append(Skin(cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)))
     dark = _asker[0].ink(x, y, w, h)[0]

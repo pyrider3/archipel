@@ -189,7 +189,7 @@ class Island:
             .gi-box.dark { background: rgba(60,60,64,.94); }
             .gi-box.dark textview { color: #ffffff; caret-color: #ffffff; }
             .gi-box, .gi-box textview, .gi-hint { transition: background-color 450ms, color 450ms; }
-            .gi-box.light { background: rgba(255,255,255,.80); }
+            .gi-box.light { background: rgba(255,255,255,.86); border-color: rgba(0,0,0,.10); }
             .gi-box.light textview { color: #17171c; caret-color: #17171c; }
             .gi-box.dark:focus-within, .gi-box.light:focus-within { border-color: #3584e4; }
             .gi-hint { font-size: 13px; opacity: .55; }
@@ -517,7 +517,7 @@ class Island:
     # ----------------------------------------------------------------- drawing
     @staticmethod
     def light():
-        return gfx.style() == 'liquid' and gfx._liq['src'] is not None and bool(gfx._liq['light'])
+        return gfx.is_light()
 
     def draw(self, _area, cr, _w, _h):
         try:
@@ -654,7 +654,7 @@ class Island:
                     cr.set_source_rgba(1, .30, .33, .10 + .12 * abs(math.sin(self.t / .32)))
                     cairo.Context.fill(cr)
                 else:
-                    cairo.Context.set_source_rgba(cr, *gfx.two((1, 1, 1, .13), (1, 1, 1, .5)))
+                    cairo.Context.set_source_rgba(cr, *gfx.two((1, 1, 1, .13), (0, 0, 0, .09)))
                     cairo.Context.fill(cr)
             if liquid:
                 self.blob(cr, cx, cy + size * .07, size * .72, size * .70, (.05, .06, .12), .20 * show)

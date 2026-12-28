@@ -75,7 +75,6 @@ def main():
     noctalia()
     for name in ('bar-pins.json', 'read-receipts.json'):
         copy(PLUGINS / 'local/grok-bot' / name, NEW / 'grok' / name, 'Grok Bot 的常驻与已读')
-    copy(PLUGINS / 'pyrider3/dropover', NEW / 'dropover', '暂存架')
     copy(PLUGINS / 'tadomika_ari/w-engine/data.json', NEW / 'w-engine/data.json', '正在用的动态壁纸')
     copy(PLUGINS / 'tadomika_ari/w-engine/thumbs', NEW / 'w-engine/thumbs', '动态壁纸缩略图')
     for name in ('we.json', 'niri-appearance.json', 'system-prefs.json'):

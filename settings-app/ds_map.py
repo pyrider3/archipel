@@ -44,7 +44,7 @@ def wallpaper(cr, x, y, w, h, r):
 class BarMap(Row):
     """The bar in small. A click on a part chooses it, dragging carries it to another place, down to the shelf takes it off."""
     kind = 'cards'
-    CELL, TALL, TOP, SHELF = 54.0, 56.0, 20.0, 34.0
+    CELL, TALL, TOP, SHELF = 52.0, 48.0, 12.0, 30.0
 
     def __init__(self, chosen, choose):
         super().__init__()
@@ -70,7 +70,7 @@ class BarMap(Row):
 
     @property
     def h(self):
-        return self.TOP + self.TALL + 50 + self.lines * (self.SHELF + 8) + 14
+        return self.TOP + self.TALL + 38 + self.lines * (self.SHELF + 6) + 8
 
     # --- where everything goes: name -> (x, y, w), relative to the row
     def places(self, w):
@@ -84,14 +84,14 @@ class BarMap(Row):
                 pieces.append((k, x if counts[k] else x - 24 * (k == 'end'), wide if counts[k] else 36))
             for i, n in enumerate(self.lay.get(k, ())):
                 out[n] = (x + 6 + i * cell, self.TOP, cell)
-        x, y = PAD, self.TOP + self.TALL + 50
+        x, y = PAD, self.TOP + self.TALL + 38
         lines = 1
         for n in self.off():
-            wide = gfx.text_size(gfx.text_layout(self.titles[n], 12.5, True))[0] + 44
+            wide = gfx.text_size(gfx.text_layout(self.titles[n], 12, True))[0] + 40
             if x + wide > w - PAD and x > PAD:
-                x, y, lines = PAD, y + self.SHELF + 8, lines + 1
+                x, y, lines = PAD, y + self.SHELF + 6, lines + 1
             out[n] = (x, y, wide)
-            x += wide + 8
+            x += wide + 6
         self.lines = lines
         return out, pieces
 
@@ -135,14 +135,14 @@ class BarMap(Row):
             sign = SIGNS.get(n, 'grid')
             if up:
                 if ui.icon:
-                    ui.icon(cr, sign, cx + pw / 2, cy + 21, 16, (*words, .95))
-                lay = gfx.make_layout(self.titles.get(n, n), 10.5, True, width=pw - 6, lines=1)
-                write(cr, lay, cx + (pw - min(pw - 6, gfx.text_size(lay)[0])) / 2, cy + 33, (*words, .95 if k > .5 else .72))
+                    ui.icon(cr, sign, cx + pw / 2, cy + 17, 15, (*words, .95))
+                lay = gfx.make_layout(self.titles.get(n, n), 10, True, width=pw - 6, lines=1)
+                write(cr, lay, cx + (pw - min(pw - 6, gfx.text_size(lay)[0])) / 2, cy + 28, (*words, .95 if k > .5 else .72))
             else:
                 if ui.icon:
-                    ui.icon(cr, sign, cx + 18, cy + high / 2, 13, (*words, .85))
-                lay = gfx.text_layout(self.titles.get(n, n), 12.5, True)
-                write(cr, lay, cx + 32, cy + (high - gfx.text_size(lay)[1]) / 2, (*words, .9))
+                    ui.icon(cr, sign, cx + 16, cy + high / 2, 12.5, (*words, .85))
+                lay = gfx.text_layout(self.titles.get(n, n), 12, True)
+                write(cr, lay, cx + 30, cy + (high - gfx.text_size(lay)[1]) / 2, (*words, .9))
         plain(cr, False)
 
     # --- the pointer (the app calls these for zones named 'slide', see _drag_begin)
@@ -194,7 +194,7 @@ class BarMap(Row):
 
 class WinMap(Row):
     """Two windows, one of them in use, as the settings of windows would have them."""
-    kind, h = 'cards', 214.0
+    kind, h = 'cards', 166.0
 
     def __init__(self):
         super().__init__()

@@ -184,7 +184,9 @@ class Card:
                 self.title = self.title[:-len(tail)]
         size = (v.get('layout') or {}).get('window_size') or (1200, 800)
         self.ratio = max(.1, size[0] / max(1, size[1]))
-        self.note = self.title if self.title and self.title.lower() != self.name.lower() else '工作区 %s' % space if space else ''
+        self.minimized = bool(v.get('is_minimized'))
+        base_note = self.title if self.title and self.title.lower() != self.name.lower() else '工作区 %s' % space if space else ''
+        self.note = ('已最小化 · ' + base_note) if (self.minimized and base_note) else ('已最小化' if self.minimized else base_note)
         self.flat = None                                   # see baked()
         self.on, self.box = Sp(0, 330, 32), None           # on: how much it is the chosen one; box: where it can be clicked
 
@@ -269,7 +271,7 @@ class Switch:
                     self.known.add(app)
                     icon = F.on_glass(News.icon(app), app, '#ffffff')
                     icon.at(round(self.scale * BIG, 3))
-                    F.text(News.title(app), 18, 900, self.settings.colors['text'])
+                    F.text(News.title(app), 18, 900, self.settings.switch_colors['text'])
                     GLib.timeout_add(150, self.warm)
                     return False
         GLib.timeout_add(8000, self.warm)
@@ -293,7 +295,7 @@ class Switch:
         spaces = {w['id']: w for w in niri('Workspaces', .6) or []}
         def used(v):
             t = v.get('focus_timestamp') or {}
-            return v.get('is_focused') is True, t.get('secs', 0), t.get('nanos', 0)
+            return v.get('is_focused') is True, not bool(v.get('is_minimized')), t.get('secs', 0), t.get('nanos', 0)
         windows.sort(key=used, reverse=True)
         here = bool(windows) and windows[0].get('is_focused') is True
         front = next((i for i, w in spaces.items() if w.get('is_focused')), None)
@@ -335,6 +337,8 @@ class Switch:
         dense = {m.get_connector(): m.get_scale() for m in self.win.get_display().get_monitors()}
         sizes = {}
         for v in windows:
+            if v.get('is_minimized'):
+                continue
             k = dense.get(spaces.get(v.get('workspace_id'), {}).get('output'), self.scale)
             sizes[v['id']] = tuple(round(x * k) for x in (v.get('layout') or {}).get('window_size') or (0, 0))
         first = self.cards[self.at].id
@@ -512,13 +516,16 @@ class Switch:
     # ------------------------------------------------------------------ drawing
     @property
     def light(self):
-        return self.settings.glass in ('light', 'white') or (self.settings.glass == 'material' and not getattr(self.settings, 'bar_dark', True))
+        return self.settings.switch_glass in ('light', 'white') or (self.settings.switch_glass == 'material' and getattr(self.settings, 'island_mode', 'dark') != 'dark')
 
     def glass(self, x, y, w, h, r, alpha, kind=None, smoke=None):
-        """A body of the glass the bar is made of. False: it has to be painted."""
-        kind = kind or self.settings.glass
+        """A body of the glass the switcher is made of. False: it has to be painted."""
+        kind = kind or self.settings.switch_glass
         surface = self.win.get_surface()
         if surface is None or not P.melts() or kind not in P.MELTING or kind in ('black', 'white'):
+            if self.lent and self.lens:
+                P.glass().lens_unset(self.lens)
+                self.lent, self.glass_told = 0, None
             return False
         lib = P.glass()
         self.lens = self.lens or lib.lens_new()
@@ -540,11 +547,11 @@ class Switch:
         shape = rounded(x, y, w, h, r)
         snap.append_outset_shadow(shape, rgba('#000000', round(.42 * alpha, 3)), 0, 16, 0, 44)
         if not self.glass(x, y, w, h, r, alpha):
-            solid = self.settings.glass in ('black', 'white', 'material')
+            solid = self.settings.switch_glass in ('black', 'white', 'material')
             snap.push_rounded_clip(shape)
-            snap.append_color(rgba(self.settings.colors['surface'] if solid else '#f7f8fc' if self.light else '#15161c', round((1 if solid else .93) * alpha, 3)), rect(x, y, w, h))
+            snap.append_color(rgba(self.settings.switch_colors['surface'] if solid else '#f7f8fc' if self.light else '#15161c', round((1 if solid else .93) * alpha, 3)), rect(x, y, w, h))
             snap.pop()
-        snap.append_border(shape, [1] * 4, [rgba('#ffffff', round((.7 if self.light else .13) * alpha, 3))] * 4)
+        snap.append_border(shape, [1] * 4, [rgba('#000000' if self.light and self.settings.switch_glass == 'white' else '#ffffff', round((.12 if self.light and self.settings.switch_glass == 'white' else .7 if self.light else .13) * alpha, 3))] * 4)
 
     def picture(self, snap, card, x, y, w, h, r, light=1.0):
         """The window, or its icon as long as there is no picture of it. Cut at the sides where the place is narrower."""
@@ -584,7 +591,7 @@ class Switch:
     def ring(self, snap, x, y, w, h, r, k):
         if k > .01:
             e = BLUE_EDGE
-            snap.append_border(rounded(x - e, y - e, w + 2 * e, h + 2 * e, r + e), [e] * 4, [rgba(self.settings.colors['accent'], round(clamp(k), 3))] * 4)
+            snap.append_border(rounded(x - e, y - e, w + 2 * e, h + 2 * e, r + e), [e] * 4, [rgba(self.settings.switch_colors['accent'], round(clamp(k), 3))] * 4)
 
     def words(self, snap, text, z, weight, color, x, y, left=False):
         if text:
@@ -606,7 +613,7 @@ class Switch:
         return clamp((most - 18.0 * (len(ratios) - 1)) / (sum(ratios) + GROW * max(ratios)), 104, 176), ratios, most
 
     def draw_strip(self, snap, k, sw, sh):
-        ink = self.settings.colors['text']
+        ink = self.settings.switch_colors['text']
         gap, pad, grow = 18.0, 30.0, GROW
         high, ratios, most = self.row(sw)
         wide = [r * high * (1 + grow * v.on.x) for r, v in zip(ratios, self.cards)]
@@ -726,9 +733,12 @@ class Switch:
     def draw_flip(self, snap, k, sw, sh):
         u, n = min(sh / 1097, sw / 1755), len(self.cards)
         e = ease(k)
-        if self.glass(0, 0, sw, sh, 0, k, 'dark', .5):
+        if self.settings.switch_glass in ('light', 'dark') and self.glass(0, 0, sw, sh, 0, k, 'dark', .5):
             snap.append_color(rgba('#05060c', round(.16 * k, 3)), rect(0, 0, sw, sh))
         else:
+            if self.lent and self.lens:
+                P.glass().lens_unset(self.lens)
+                self.lent, self.glass_told = 0, None
             snap.append_color(rgba('#05060c', round(.80 * k, 3)), rect(0, 0, sw, sh))
         low = .5 - math.ceil(n / 2)
         self.odd = not self.odd                            # all of it anew every time: GSK misjudges what a tilted thing has uncovered
@@ -802,7 +812,7 @@ class Switch:
         return rows, w, h, w - 40 - NAMES - 28, h - 52
 
     def draw_panel(self, snap, k, sw, sh):
-        ink, accent = self.settings.colors['text'], self.settings.colors['accent']
+        ink, accent = self.settings.switch_colors['text'], self.settings.switch_colors['accent']
         n, line, pad, names = len(self.cards), LINE, 20.0, NAMES
         rows, w, h, pw, ph = self.panel(sw, sh)
         e, x, y = self.k.x, 0.0, 4.0

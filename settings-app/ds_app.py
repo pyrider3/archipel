@@ -20,6 +20,7 @@ os.environ.setdefault('GSK_RENDERER', 'gl')
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / 'islands/clock-island'))
+sys.path.insert(0, str(HERE.parent / 'islands/launcher'))
 sys.path.insert(0, str(HERE.parent / 'notifd'))
 
 import cairo  # noqa: E402
@@ -36,37 +37,76 @@ import backend  # noqa: E402
 import ds_map
 import ds_pages  # noqa: E402
 import gfx  # noqa: E402
+try:
+    import pinyin as _pinyin  # noqa: E402
+except Exception:
+    _pinyin = None
 from clock_island import dl, ease_back  # noqa: E402
-from ds_ui import PAD, Group, Ui  # noqa: E402
+from ds_ui import PAD, FoldGroup, Group, Ui  # noqa: E402
 from gfx import THEME, Spring, clamp, lerp, rrect  # noqa: E402
 
 PW, PH = 980.0, 740.0
-ITEM_H, HEAD_H, GROUP_GAP, SIDE_TOP = 34.0, 24.0, 8.0, 118.0   # sidebar rhythm (the list scrolls when it is longer)
-SEARCH_Y, SEARCH_H = 64.0, 34.0
-SIDE_W = 236.0
+ITEM_H, HEAD_H, GROUP_GAP, SIDE_TOP = 34.0, 24.0, 8.0, 110.0   # sidebar rhythm
+SEARCH_Y, SEARCH_H = 62.0, 34.0
+SIDE_W = 242.0
 CX0 = SIDE_W + 24
 CW = PW - CX0 - 28
-VIEW_TOP0, VIEW_BOT = 92.0, PH - 14.0
+VIEW_TOP0, VIEW_BOT = 74.0, PH - 14.0
 VIEW_TOP = VIEW_TOP0
-CAT_H = 46.0                       # sidebar category row
-TAB_Y, TAB_H = 80.0, 32.0          # tab bar under the category title
+CAT_H = 38.0                       # sidebar category row
+SUB_H = 31.0                       # expanded sub-page row inside sidebar
+TAB_Y, TAB_H = 80.0, 32.0
 PAD_WIN = 30                       # room around the panel for its shadow
 BLACK = (.016, .016, .022)
 WINDOW = backend.ncfg_get('settings.window', False) is True     # an ordinary window among the others, instead of a panel
-MIN_W, MIN_H, WIDEST = 780, 480, 900.0
+MIN_W, MIN_H, WIDEST = 780, 480, 920.0
 if WINDOW:
     PAD_WIN = 0
+
+# Search synonyms so everyday terms & English keywords always hit the right page/item
+SYNONYMS = {
+    'home': '首页 总览 快捷 方案 最近 dashboard',
+    'theme': '外观 主题 深色 浅色 暗色 亮色 夜间模式 色盘 配色 强调色 颜色 材质 黑色岛 通透液态 玻璃 material oled 纯黑 hex 吸管 取色 画框 窗口模式 dark light accent palette color',
+    'wallpaper': '壁纸 背景 静态壁纸 动态壁纸 wallpaper engine 幻灯片 轮播 多屏 we',
+    'parts': '顶栏 组件 排列 拖动 时钟 日程 媒体 播放器 频谱 刻度尺 工作区 托盘 铃铛 通知 状态 电量 grok bot bar',
+    'bar': '顶栏 样式 外观 胶囊 连体玻璃 贴纸 深浅色 大小 缩放 高度 留白 边距 层级 滚轮 字体 bar tone fused',
+    'monitors': '多屏 显示器 副屏 布局 monitor output',
+    'custom': '自定义组件 脚本 命令 custom widget',
+    'glass': '透明 透明度 不透明 模糊 磨砂 毛玻璃 终端 玻璃 blur frost opacity terminal kitty',
+    'niri': '边框 描边 间距 圆角 阴影 标题栏 gap radius border shadow csd',
+    'rules': '窗口规则 单应用 浮动 平铺 列宽 模糊 圆角 透明度 隐私 录屏隐藏 app-id window rule float',
+    'columns': '排列 新窗口 列宽 居中 鼠标 焦点 跟随 左上角 总览 column focus mouse',
+    'switch': '切换窗口 alttab wintab alt+tab win+tab mod+tab 立体翻页 玻璃长条 工作区 switcher flip',
+    'motion': '动画 物理 果冻 摇晃 速度 缓动 预设 animation wobble physics',
+    'noti': '通知 弹窗 气泡 勿扰 静音 声音 铃声 历史 notification dnd',
+    'dock': '程序坞 底部栏 任务栏 预留空间 固定应用 osd 音量弹窗 亮度弹窗 dock',
+    'launcher': '启动器 搜索 剪贴板 计算器 搜索引擎 launcher clipboard',
+    'lock': '锁屏 字绘 hyprlock 模糊 欢迎语 密码 lockscreen',
+    'tools': '截图 录屏 翻译 ai claude deepseek 密钥 一句话 screenshot record',
+    'wifi': 'wifi 网络 无线 热点 vpn 飞行模式 network hotspot',
+    'bt': '蓝牙 耳机 鼠标 设备 配对 bluetooth',
+    'sound': '声音 音量 扬声器 耳机 麦克风 静音 提示音 audio volume mic',
+    'display': '显示 屏幕 亮度 分辨率 刷新率 缩放 旋转 护眼 夜间模式 色温 display brightness nightlight',
+    'input': '输入 键盘 触控板 鼠标 自然滚动 速度 重复率 caps 输入法 fcitx5 keyboard touchpad mouse',
+    'shortcuts': '快捷键 键位 绑定 录制 热键 keybind shortcut',
+    'power': '电源 电池 性能 省电 平衡 充电上限 空闲 息屏 合盖 睡眠 休眠 battery power',
+    'presets': '方案 预设 备份 导入 导出 回滚 重置 profile preset backup',
+    'services': '服务 状态 重启 监控 守护 诊断 service health watchdog',
+    'datetime': '日期 时间 时区 语言 天气 城市 经纬度 date time timezone language weather',
+    'defaults': '默认应用 浏览器 打开方式 default app',
+    'startup': '开机启动 自启动 自启 systemd startup autostart',
+    'more': '关于 系统信息 打印机 账户 显卡 gnome about',
+}
 
 
 def fit(w, h):
     """An ordinary window has the size that it is given: arrange everything in it. True when that has changed."""
-    global PW, PH, CW, CX0, VIEW_BOT, CAT_H
+    global PW, PH, CW, CX0, VIEW_BOT
     w, h = float(max(w, MIN_W)), float(max(h, MIN_H))
     if (w, h) == (PW, PH):
         return False
     room = w - SIDE_W - 52
     PW, PH, VIEW_BOT, CW = w, h, h - 14.0, min(room, WIDEST)
-    CAT_H = max(28.0, min(46.0, (h - SIDE_TOP - 44) / len(ds_pages.CATEGORIES)))
     CX0 = SIDE_W + 24 + (room - CW) / 2
     return True
 
@@ -423,10 +463,8 @@ class App:
         self.t = 0.0
         self.open_sp = Spring(0, omega=17, zeta=.72)
         self.closing = False
-        # sidebar = categories; each category's pages are tabs. self.flat lists every page (search, keys, DS_PAGE).
+        # sidebar = expandable categories; sub-pages live right under the active category (no wrapping top tabs).
         self.cats = ds_pages.CATEGORIES            # [(cat_key, title, icon, [(page_key, tab_label, builder)])]
-        global CAT_H
-        CAT_H = max(28.0, min(46.0, (PH - SIDE_TOP - 44) / max(1, len(self.cats))))
         self.flat, self.cat_of = [], []
         for ci, (_ck, _ct, cicon, subs) in enumerate(self.cats):
             for key, tab, b in subs:
@@ -440,14 +478,23 @@ class App:
         self.pages = {}
         self._start_scroll = float(os.environ.get('DS_SCROLL', '0') or 0)
         self.page_t = Spring(1, omega=18, zeta=.9)
+        self.cat_exp = [Spring(1.0 if ci == self.cat_of[self.cur] else 0.0, omega=24, zeta=.85) for ci in range(len(self.cats))]
         self.hl = Spring(self.cat_of[self.cur], omega=22, zeta=.75)
         self.tab_sp = Spring(self._sub_index(self.cur), omega=24, zeta=.8)
+        self.hist = [(self.cur, self.part)]
+        self.hist_i = 0
         self.drag_row = None
+        self.scroll_drag = None
+        self.sbar_rect = None
         self.side_scroll = Spring(0, omega=18, zeta=.95)
         self.side_target = 0.0
+        self.side_total = 0.0
         self.side_ys = []
         self.hover_side = None
         self.pointer = None
+        self._cursor = 'default'
+        self._entry_light = None
+        self._css = None
         self.toast_msg = None
         self.toast_sp = Spring(0, omega=22, zeta=.7)
         self.toast_until = 0.0
@@ -460,9 +507,14 @@ class App:
         self.searching = False
         self.query = ''
         self.search_page = None
-        self.index = None
+        self.search_hits = []
+        self.search_sel = 0
+        self.index = []
+        self._idx_pos = 0
+        self.indexed = 0.0
         self.win = self.catcher = None
         self._build()
+        GLib.timeout_add(350, self._start_bg_index)
 
     @staticmethod
     def find(key):
@@ -470,18 +522,86 @@ class App:
         page, part, *_ = ds_pages.ALIASES.get(key, (key, ''))
         return page, part
 
-    def go(self, key):
-        """Open a page by its name."""
-        page, part = self.find(key)
+    def go(self, key, part='', flash_title=''):
+        """Open a page by its name (supports aliases, sub-parts, and optional row highlight)."""
+        page, alias_part = self.find(key)
+        part = part or alias_part
         i = next((n for n, x in enumerate(self.flat) if x[0] == page), None)
         if i is None:
             return
         if part:
             self.part = part
-            if page in self.pages:
-                self.pages[page].open(part)
-        self.select(i)
+        self.select(i, record=True, part=part)
+        pg = self.page(i)
+        if part and hasattr(pg, 'open'):
+            pg.open(part)
+        if flash_title:
+            self._scroll_to_title(pg, flash_title)
         self.request_draw()
+
+    def _scroll_to_title(self, pg, title):
+        """Find a row matching `title` on `pg` (unfolding any FoldGroup), scroll to it, and flash it."""
+        y = 0.0
+        for it in pg.items:
+            if isinstance(it, Group):
+                if isinstance(it, FoldGroup):
+                    ry = y + it.header_h
+                    for r in it.rows:
+                        if getattr(r, 'title', None) == title:
+                            it.open = True
+                            it.sp['o'].snap(1.0)
+                            pg.target = max(0.0, ry - 50)
+                            self.ui.flash = (r, time.monotonic() + 1.8)
+                            GLib.timeout_add(1900, lambda: self.start_frames() or False)
+                            return
+                        ry += r.h
+                else:
+                    ry = y
+                    for r in it.rows:
+                        if getattr(r, 'title', None) == title:
+                            pg.target = max(0.0, ry - 50)
+                            self.ui.flash = (r, time.monotonic() + 1.8)
+                            GLib.timeout_add(1900, lambda: self.start_frames() or False)
+                            return
+                        ry += r.h
+                y += it.h + 14
+            else:
+                y += it.h
+
+    def can_back(self):
+        return self.hist_i > 0
+
+    def can_forward(self):
+        return self.hist_i < len(self.hist) - 1
+
+    def back(self):
+        if not self.can_back():
+            return
+        self.hist_i -= 1
+        i, part = self.hist[self.hist_i]
+        self.part = part
+        self.select(i, record=False)
+        pg = self.page(i)
+        if part and hasattr(pg, 'open'):
+            pg.open(part)
+        self.start_frames()
+
+    def forward(self):
+        if not self.can_forward():
+            return
+        self.hist_i += 1
+        i, part = self.hist[self.hist_i]
+        self.part = part
+        self.select(i, record=False)
+        pg = self.page(i)
+        if part and hasattr(pg, 'open'):
+            pg.open(part)
+        self.start_frames()
+
+    def toggle_window_mode(self):
+        new_mode = not WINDOW
+        backend.ncfg_set('settings.window', new_mode)
+        self.reopen()
 
     # -------------------------------------------------------------- windows
     def _build_catcher(self):
@@ -539,6 +659,12 @@ class App:
         rc.connect('pressed', lambda g, n, x, y: self.close())
         if not WINDOW:
             da.add_controller(rc)
+        # Mouse side buttons (8=Back, 9=Forward)
+        for btn, fn in ((8, self.back), (9, self.forward)):
+            mb = Gtk.GestureClick()
+            mb.set_button(btn)
+            mb.connect('pressed', lambda g, n, x, y, f=fn: f())
+            da.add_controller(mb)
         drag = Gtk.GestureDrag()
         drag.set_button(1)
         drag.connect('drag-begin', self._drag_begin)
@@ -567,9 +693,9 @@ class App:
         self.ui.edit_cb = self.open_entry
         self.ui.capture_cb = self.start_capture
         win.set_child(overlay)
-        css = Gtk.CssProvider()
-        css.load_from_string('window.ds-win { background: transparent; } window.ds-catcher { background: rgba(0,0,0,0.01); } entry.ds-entry { background: rgba(255,255,255,0.12); color: #fff; border: none; border-radius: 12px; padding: 0 12px; font-size: 14px; min-height: 0; box-shadow: none; outline: none; }')
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self._css = Gtk.CssProvider()
+        self._sync_entry_css(WINDOW and self._light())
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self._css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.win, self.da = win, da
         if self._start_scroll:
             pg0 = self.page(self.cur)
@@ -581,6 +707,19 @@ class App:
             self.catcher.present()
         self.win.present()
         self.start_frames()
+
+    def _sync_entry_css(self, light):
+        light = bool(light)
+        if light == self._entry_light or self._css is None:
+            return
+        self._entry_light = light
+        bg = 'rgba(0,0,0,0.08)' if light else 'rgba(255,255,255,0.12)'
+        fg = '#1c1c20' if light else '#ffffff'
+        self._css.load_from_string(
+            'window.ds-win { background: transparent; } window.ds-catcher { background: rgba(0,0,0,0.01); } '
+            'entry.ds-entry { background: %s; color: %s; caret-color: %s; border: none; border-radius: 12px; '
+            'padding: 0 12px; font-size: 13.5px; min-height: 0; box-shadow: none; outline: none; }' % (bg, fg, fg)
+        )
 
     def _light(self):
         return self.scheme.get_string('color-scheme') != 'prefer-dark'
@@ -625,15 +764,22 @@ class App:
         key, title, icon, builder = self.flat[i]
         if key not in self.pages:
             self.pages[key] = builder(self)
+            if self.part and hasattr(self.pages[key], 'open') and i == self.cur:
+                self.pages[key].open(self.part)
         return self.pages[key]
 
     def apply(self, title, set_, value, old_get, set_back):
         old = old_get()
+        cur_key, cur_title = self.flat[self.cur][0], self.flat[self.cur][1]
+        pg = self.pages.get(cur_key)
+        cur_part = getattr(pg, 'part', '') if pg is not None else ''
 
         def work():
             ok = set_(value)
             if ok is None:          # the setter reports its own result (e.g. "已连接到 …")
                 return
+            if ok and cur_key != 'home':
+                backend.recent_push(title, cur_key, cur_title, cur_part)
             GLib.idle_add(self.toast, '%s 已更改' % title if ok else '%s 修改失败' % title,
                           (lambda: self._undo(set_, old, set_back)) if ok else None)
         threading.Thread(target=work, daemon=True).start()
@@ -677,11 +823,16 @@ class App:
         self.open_sp.z, self.open_sp.o = (.9, 26.0) if self.closing else (.72, 17.0)
         self.hl.t = float(self.cat_of[self.cur])
         self.tab_sp.t = float(self._sub_index(self.cur))
+        cur_ci = self.cat_of[self.cur]
+        for ci, esp in enumerate(self.cat_exp):
+            esp.t = 1.0 if (ci == cur_ci and len(self.cats[ci][3]) > 1) else 0.0
         busy = False
+        self.side_target = max(0.0, min(self.side_target, self._side_limit()))
         self.side_scroll.t = self.side_target
-        sps = [self.open_sp, self.page_t, self.hl, self.toast_sp, self.side_scroll, self.tab_sp]
+        sps = [self.open_sp, self.page_t, self.hl, self.toast_sp, self.side_scroll, self.tab_sp] + self.cat_exp
         pg = self.page(self.shown())
-        pg.target = max(0.0, min(pg.target, max(0.0, pg.height() - (VIEW_BOT - self.vtop(self.shown())))))
+        view_h = max(40.0, VIEW_BOT - self.vtop(self.shown()) - pg.pinned_height())
+        pg.target = max(0.0, min(pg.target, max(0.0, pg.height() - view_h)))
         pg.scroll.t = pg.target
         sps.append(pg.scroll)
         for r in pg.rows():
@@ -717,7 +868,9 @@ class App:
     # ----------------------------------------------------------------- draw
     def draw(self, area, cr, W, H):
         if WINDOW:
-            ground = gfx.flat(self._light())
+            is_lt = self._light()
+            self._sync_entry_css(is_lt)
+            ground = gfx.flat(is_lt)
             cr.set_source_rgb(*ground)
             cr.paint()
             if fit(W, H):
@@ -726,6 +879,8 @@ class App:
                     self.close_entry()
             if gfx.changing():
                 self.start_frames()
+        else:
+            self._sync_entry_css(gfx.is_light())
         cr = gfx.skin(cr, None if WINDOW else area)
         try:
             self._draw(cr)
@@ -734,6 +889,12 @@ class App:
             try:
                 (HERE / 'error.txt').write_text(traceback.format_exc())
             except OSError:
+                pass
+        if self.ui.cursor != self._cursor:
+            self._cursor = self.ui.cursor
+            try:
+                self.da.set_cursor_from_name(self._cursor)
+            except Exception:
                 pass
 
     def _draw(self, cr):
@@ -757,50 +918,144 @@ class App:
         ui = self.ui
         txt, acc = ui.txt, ui.accent
         ui.zones = []
+        ui.open_choices = []
+        ui.cursor = 'default'
         self.zones_side = []
+        self.sbar_rect = None
         p = self.pointer
         ui.pointer = p
         # ---- sidebar
         cr.set_source_rgba(*txt, .035)
         cr.rectangle(0, 0, SIDE_W, PH)
         cr.fill()
-        dl(cr, gfx.text_layout('桌面设置', 17, True), 26, 24, (*txt, 1))
+        dl(cr, gfx.text_layout('桌面设置', 17, True), 24, 22, (*txt, 1))
         # search pill (click or just start typing)
         shot = p is not None and 12 <= p[0] - PAD_WIN <= SIDE_W - 12 and SEARCH_Y <= p[1] - PAD_WIN <= SEARCH_Y + SEARCH_H
+        if shot:
+            ui.cursor = 'text'
         rrect(cr, 12, SEARCH_Y, SIDE_W - 24, SEARCH_H, 12)
         cr.set_source_rgba(*txt, .13 if (shot or self.searching) else .07)
         cr.fill()
-        draw_icon(cr, 'search', 32, SEARCH_Y + SEARCH_H / 2, 15, (*txt, .55))
-        if not self.entry.get_visible():
-            dl(cr, gfx.make_layout(self.query or '搜索设置', 13, False, width=SIDE_W - 80, lines=1), 48, SEARCH_Y + 8,
+        draw_icon(cr, 'search', 30, SEARCH_Y + SEARCH_H / 2, 14.5, (*txt, .55))
+        if not self.entry.get_visible() or self.entry_row != 'search':
+            dl(cr, gfx.make_layout(self.query or '搜索设置 (拼音/英文)', 12.5, False, width=SIDE_W - 84, lines=1), 46, SEARCH_Y + 8,
                (*txt, .9 if self.query else .4))
-        self.zones_side.append(('search', 12, SEARCH_Y, SIDE_W - 24, SEARCH_H))
-        # ---- categories (short list, never scrolls)
-        y0 = SIDE_TOP - 4
-        f = clamp(self.hl.x, 0, len(self.cats) - 1)
-        rrect(cr, 12, y0 + f * CAT_H, SIDE_W - 24, CAT_H - 6, 13)
-        cr.set_source_rgba(*acc, .12 if self.searching else .26)
-        cr.fill()
+        self.zones_side.append(('search', 12, SEARCH_Y, SIDE_W - 24 - (26 if self.query else 0), SEARCH_H))
+        if self.query:
+            scx, scy = SIDE_W - 26, SEARCH_Y + SEARCH_H / 2
+            schot = p is not None and abs(p[0] - PAD_WIN - scx) < 13 and abs(p[1] - PAD_WIN - scy) < 13
+            if schot:
+                ui.cursor = 'pointer'
+            cr.arc(scx, scy, 9.5, 0, math.tau)
+            cr.set_source_rgba(*txt, .2 if schot else .1)
+            cr.fill()
+            cr.set_source_rgba(*txt, .85)
+            cr.set_line_width(1.4)
+            cr.set_line_cap(1)
+            for a_, b_ in ((-3, -3), (-3, 3)):
+                cr.move_to(scx + a_, scy + b_)
+                cr.line_to(scx - a_, scy - b_)
+            cr.stroke()
+            self.zones_side.append(('clear_search', scx - 13, scy - 13, 26, 26))
+        # ---- expandable accordion categories
+        side_bot = PH - 34.0
+        cr.save()
+        cr.rectangle(0, SIDE_TOP - 4, SIDE_W, side_bot - (SIDE_TOP - 4))
+        cr.clip()
+        iy = SIDE_TOP - self.side_scroll.x
+        cur_ci = self.cat_of[self.cur]
+        self.side_ys = []
         for ci, (_ck, ctitle, icon, subs) in enumerate(self.cats):
-            iy = y0 + ci * CAT_H
-            hot = p is not None and 12 <= p[0] - PAD_WIN <= SIDE_W - 12 and iy <= p[1] - PAD_WIN <= iy + CAT_H - 6
-            self.zones_side.append((('cat', ci), 12, iy, SIDE_W - 24, CAT_H - 6))
-            sel = (1 - clamp(abs(ci - self.hl.x))) * (.5 if self.searching else 1)
-            if hot and sel < .4:
-                rrect(cr, 12, iy, SIDE_W - 24, CAT_H - 6, 13)
-                cr.set_source_rgba(*txt, .05)
-                cr.fill()
-            col = (*(acc if sel > .4 else txt), .6 + .4 * sel + (.12 if hot else 0))
-            draw_icon(cr, icon, 38, iy + (CAT_H - 6) / 2, 18, col)
-            dl(cr, gfx.text_layout(ctitle, 14.5, sel > .4), 62, iy + (CAT_H - 6) / 2 - 10, col)
-            if len(subs) > 1:
-                n = gfx.text_layout(str(len(subs)), 11.5, False)
-                dl(cr, n, SIDE_W - 30 - gfx.text_size(n)[0], iy + (CAT_H - 6) / 2 - 8, (*txt, .3))
-        hint = gfx.make_layout('直接打字就能搜索任何设置', 11.5, False, width=SIDE_W - 52, lines=2)
-        dl(cr, hint, 26, PH - 40, (*txt, .3))
-        # ---- close button
-        cbx, cby = PW - 44, 22.0
+            self.side_ys.append(iy + self.side_scroll.x)
+            is_cur_cat = (ci == cur_ci) and not self.searching
+            has_subs = len(subs) > 1
+            exp = clamp(self.cat_exp[ci].x, 0, 1) if has_subs else 0.0
+            in_view = iy + CAT_H >= SIDE_TOP - 6 and iy <= side_bot + 6
+            hot = in_view and p is not None and 10 <= p[0] - PAD_WIN <= SIDE_W - 10 and max(SIDE_TOP - 4, iy) <= p[1] - PAD_WIN <= min(side_bot, iy + CAT_H - 4)
+            if hot:
+                ui.cursor = 'pointer'
+            if in_view:
+                self.zones_side.append((('cat', ci), 10, max(SIDE_TOP - 4, iy), SIDE_W - 20, max(0.0, min(side_bot, iy + CAT_H - 4) - max(SIDE_TOP - 4, iy))))
+                if is_cur_cat and not has_subs:
+                    rrect(cr, 10, iy, SIDE_W - 20, CAT_H - 4, 11)
+                    cr.set_source_rgba(*acc, .24)
+                    cr.fill()
+                elif is_cur_cat:
+                    rrect(cr, 10, iy, SIDE_W - 20, CAT_H - 4, 11)
+                    cr.set_source_rgba(*acc, .13)
+                    cr.fill()
+                elif hot:
+                    rrect(cr, 10, iy, SIDE_W - 20, CAT_H - 4, 11)
+                    cr.set_source_rgba(*txt, .06)
+                    cr.fill()
+                col = (*(acc if is_cur_cat else txt), .98 if is_cur_cat else (.82 if hot else .68))
+                draw_icon(cr, icon, 32, iy + (CAT_H - 4) / 2, 16.5, col)
+                dl(cr, gfx.text_layout(ctitle, 14, is_cur_cat), 52, iy + (CAT_H - 4) / 2 - 9.5, col)
+                if has_subs:
+                    # subtle rotating chevron
+                    cx_, cy_ = SIDE_W - 24, iy + (CAT_H - 4) / 2
+                    cr.save()
+                    cr.translate(cx_, cy_)
+                    cr.rotate(math.pi * .5 * exp)
+                    cr.set_source_rgba(*col[:3], .55 if is_cur_cat else .32)
+                    cr.set_line_width(1.5)
+                    cr.set_line_cap(1)
+                    cr.move_to(-2.5, -4)
+                    cr.line_to(2.5, 0)
+                    cr.line_to(-2.5, 4)
+                    cr.stroke()
+                    cr.restore()
+            iy += CAT_H
+            if has_subs and exp > .01:
+                sub_total = len(subs) * SUB_H * exp
+                cr.save()
+                cr.rectangle(0, max(SIDE_TOP - 4, iy), SIDE_W, max(0.0, min(side_bot, iy + sub_total) - max(SIDE_TOP - 4, iy)))
+                cr.clip()
+                # subtle left guide line
+                cr.set_source_rgba(*txt, .1 * exp)
+                cr.set_line_width(1.5)
+                cr.move_to(31.5, iy + 4)
+                cr.line_to(31.5, iy + sub_total - 8)
+                cr.stroke()
+                first_fi = self.cat_of.index(ci)
+                for j, (_sk, slabel, _sb) in enumerate(subs):
+                    fi = first_fi + j
+                    sy = iy + j * SUB_H
+                    s_cur = (fi == self.cur) and not self.searching
+                    s_in = sy + SUB_H >= SIDE_TOP - 4 and sy <= side_bot + 4
+                    shot_ = s_in and exp > .7 and p is not None and 24 <= p[0] - PAD_WIN <= SIDE_W - 10 and max(SIDE_TOP - 4, sy) <= p[1] - PAD_WIN <= min(side_bot, sy + SUB_H - 3)
+                    if shot_:
+                        ui.cursor = 'pointer'
+                    if s_in and exp > .5:
+                        y0_ = max(SIDE_TOP - 4, sy)
+                        y1_ = min(side_bot, sy + SUB_H - 3)
+                        if y1_ > y0_:
+                            self.zones_side.append((('tab', fi), 24, y0_, SIDE_W - 34, y1_ - y0_))
+                    if s_cur:
+                        rrect(cr, 38, sy + 1, SIDE_W - 48, SUB_H - 5, 9)
+                        cr.set_source_rgba(*acc, .24 * exp)
+                        cr.fill()
+                        # accent pill on guide rail
+                        rrect(cr, 30, sy + 6, 3, SUB_H - 15, 1.5)
+                        cr.set_source_rgba(*acc, exp)
+                        cr.fill()
+                    elif shot_:
+                        rrect(cr, 38, sy + 1, SIDE_W - 48, SUB_H - 5, 9)
+                        cr.set_source_rgba(*txt, .06 * exp)
+                        cr.fill()
+                    scol = (*(acc if s_cur else txt), exp * (.98 if s_cur else (.85 if shot_ else .62)))
+                    dl(cr, gfx.make_layout(slabel, 13, s_cur, width=SIDE_W - 64, lines=1), 48, sy + 5.5, scol)
+                cr.restore()
+                iy += sub_total + 4 * exp
+        self.side_total = (iy + self.side_scroll.x) - SIDE_TOP + 8
+        cr.restore()
+        hint = gfx.make_layout('直接打字搜索 · Alt+← 返回', 11, False, width=SIDE_W - 40, lines=1)
+        dl(cr, hint, 22, PH - 26, (*txt, .3))
+        # ---- window mode toggle pill & close button (top-right)
+        cbx, cby = PW - 34, 28.0
         chot = p is not None and abs(p[0] - PAD_WIN - cbx) < 16 and abs(p[1] - PAD_WIN - cby) < 16
+        if chot:
+            ui.cursor = 'pointer'
         cr.arc(cbx, cby, 13, 0, math.tau)
         cr.set_source_rgba(*txt, .16 if chot else .07)
         cr.fill()
@@ -812,7 +1067,21 @@ class App:
             cr.line_to(cbx - a_, cby - b_)
         cr.stroke()
         self.zones_side.append(('close', cbx - 16, cby - 16, 32, 32))
-        # ---- header: category title and its tabs
+        # Window/Overlay quick toggle pill right beside Close
+        wlabel = '切回悬浮' if WINDOW else '独立窗口'
+        wlay = gfx.text_layout(wlabel, 11.5, True)
+        wlw, wlh = gfx.text_size(wlay)
+        ww = wlw + 22
+        wx, wy = cbx - 22 - ww, cby - 13
+        whot = p is not None and wx <= p[0] - PAD_WIN <= wx + ww and wy <= p[1] - PAD_WIN <= wy + 26
+        if whot:
+            ui.cursor = 'pointer'
+        rrect(cr, wx, wy, ww, 26, 13)
+        cr.set_source_rgba(*txt, .15 if whot else .07)
+        cr.fill()
+        dl(cr, wlay, wx + 11, cby - wlh / 2, (*txt, .85 if whot else .6))
+        self.zones_side.append(('winmode', wx, wy, ww, 26))
+        # ---- header: back/forward, breadcrumb & page title
         self._draw_header(cr)
         # ---- content
         pt = clamp(self.page_t.x)
@@ -857,11 +1126,7 @@ class App:
         cr.push_group()
         VIEW_TOP = self.vtop(i)
         if i == -1:
-            dl(cr, gfx.text_layout(pg.title, 26, True), CX0, 30 + dy, (*txt, 1))
-        cr.save()
-        cr.rectangle(CX0 - 14, VIEW_TOP, CW + 28, VIEW_BOT - VIEW_TOP)
-        cr.clip()
-        off = pg.scroll.x
+            dl(cr, gfx.text_layout(pg.title, 22, True), CX0, 26 + dy, (*txt, 1))
         # pointer in content coordinates
         saved = ui.pointer
         if saved is not None:
@@ -869,22 +1134,55 @@ class App:
         keep = ui.zones
         if not live:
             ui.zones = []
-        ui.view_top, ui.view_bottom = VIEW_TOP - 40, VIEW_BOT + 40
-        end = ui.draw_page(cr, pg, CX0, VIEW_TOP - off + dy, CW, PH)
+        # sticky pinned header (e.g., BarMap)
+        pin_h = pg.pinned_height()
+        if pg.pinned:
+            cr.save()
+            cr.rectangle(CX0 - 14, VIEW_TOP, CW + 28, pin_h)
+            cr.clip()
+            ui.clip_top, ui.clip_bot = VIEW_TOP, VIEW_TOP + pin_h
+            ui.view_top, ui.view_bottom = VIEW_TOP - 20, VIEW_TOP + pin_h + 20
+            py_ = VIEW_TOP + dy
+            for r in pg.pinned:
+                r.draw(ui, cr, CX0, py_, CW)
+                py_ += r.h
+            cr.restore()
+            # subtle divider below sticky area when scrolled
+            if pg.scroll.x > 4:
+                cr.set_source_rgba(*txt, .09)
+                cr.set_line_width(1)
+                cr.move_to(CX0, round(VIEW_TOP + pin_h - 4) + .5)
+                cr.line_to(CX0 + CW, round(VIEW_TOP + pin_h - 4) + .5)
+                cr.stroke()
+        scroll_top = VIEW_TOP + pin_h
+        cr.save()
+        cr.rectangle(CX0 - 14, scroll_top, CW + 28, max(0.0, VIEW_BOT - scroll_top))
+        cr.clip()
+        off = pg.scroll.x
+        ui.clip_top, ui.clip_bot = scroll_top, VIEW_BOT
+        ui.view_top, ui.view_bottom = scroll_top - 40, VIEW_BOT + 40
+        ui.draw_page(cr, pg, CX0, scroll_top - off + dy, CW, PH)
+        ui.clip_top, ui.clip_bot = -1e9, 1e9
         if not live:
             ui.zones = keep
         ui.pointer = saved
-        self.max_scroll = {i: max(0.0, pg.height() - (VIEW_BOT - VIEW_TOP))}
+        self.max_scroll = {i: max(0.0, pg.height() - (VIEW_BOT - scroll_top))}
         cr.restore()
-        # scrollbar
+        # interactive scrollbar
         total = pg.height()
-        view = VIEW_BOT - VIEW_TOP
+        view = max(40.0, VIEW_BOT - scroll_top)
         if total > view + 2 and live:
             frac = view / total
-            th = max(30.0, view * frac)
-            ty = VIEW_TOP + (view - th) * (off / max(1.0, total - view))
-            rrect(cr, PW - 12, ty, 4, th, 2)
-            cr.set_source_rgba(*txt, .18)
+            th = max(32.0, view * frac)
+            max_off = max(1.0, total - view)
+            ty = scroll_top + (view - th) * (off / max_off)
+            self.sbar_rect = (PW - 18, scroll_top, 18, view, th, max_off)
+            sb_hot = (self.scroll_drag is not None) or (self.pointer is not None and PW - 18 <= self.pointer[0] - PAD_WIN <= PW and scroll_top <= self.pointer[1] - PAD_WIN <= VIEW_BOT)
+            if sb_hot:
+                ui.cursor = 'pointer'
+            sw = 6.0 if sb_hot else 4.0
+            rrect(cr, PW - 10 - sw / 2, ty, sw, th, sw / 2)
+            cr.set_source_rgba(*txt, .34 if sb_hot else .18)
             cr.fill()
         cr.pop_group_to_source()
         cr.paint_with_alpha(alpha)
@@ -912,8 +1210,16 @@ class App:
                     self.start_capture(None)
                 if key == 'close':
                     self.close()
+                elif key == 'winmode':
+                    self.toggle_window_mode()
+                elif key == 'back':
+                    self.back()
+                elif key == 'fwd':
+                    self.forward()
                 elif key == 'search':
                     self.open_search()
+                elif key == 'clear_search':
+                    self.end_search()
                 elif key == 'undo':
                     if self.toast_undo:
                         self.toast_undo()
@@ -971,7 +1277,7 @@ class App:
 
     def close_entry(self, commit=False):
         row = self.entry_row
-        if commit and self.entry.get_visible() and row not in (None, 'search'):
+        if commit and self.entry.get_visible() and row not in (None, 'search') and not getattr(row, 'live_filter', False):
             self._commit_row(row, self.entry.get_text().strip())
         if self.entry.get_visible():
             self.entry.set_visible(False)
@@ -1006,11 +1312,11 @@ class App:
         self.searching = True
         self.entry_row = 'search'
         self.entry.set_text(self.query if text is None else text)
-        self.entry.set_placeholder_text('搜索设置')
+        self.entry.set_placeholder_text('搜索设置 (拼音/英文)')
         self.entry.set_visibility(True)
-        self.entry.set_margin_start(int(PAD_WIN + 40))
+        self.entry.set_margin_start(int(PAD_WIN + 38))
         self.entry.set_margin_top(int(PAD_WIN + SEARCH_Y))
-        self.entry.set_size_request(int(SIDE_W - 52), int(SEARCH_H))
+        self.entry.set_size_request(int(SIDE_W - 72), int(SEARCH_H))
         self.entry.set_visible(True)
         self.entry.grab_focus()
         self.entry.set_position(-1)
@@ -1021,57 +1327,140 @@ class App:
         self.searching = False
         self.query = ''
         self.search_page = None
+        self.search_hits = []
+        self.search_sel = 0
         if self.entry.get_visible():
             self.entry.set_visible(False)
         self.entry_row = None
         self.start_frames()
 
-    def _build_index(self):
+    def _start_bg_index(self):
+        """Warm the search index incrementally across idle ticks so typing never freezes the UI."""
+        if not self.closing and self._idx_pos < len(self.flat):
+            GLib.idle_add(self._index_step)
+        return False
+
+    def _index_page(self, i):
         from ds_ui import Group as G, Section as S
-        idx = []
-        for i, (key, title, icon, _b) in enumerate(self.flat):
-            ct = self.cats[self.cat_of[i]][1]
-            title = ct if len(self.cats[self.cat_of[i]][3]) == 1 else '%s › %s' % (ct, title)
-            for chapter, items, show in self.page(i).chapters():
-                sec, home = '', title + (' › ' + chapter if chapter else '')
-                if chapter:
-                    idx.append((chapter, home, (chapter + ' ' + title).lower(), i, None, show))
-                for it in items:
-                    if isinstance(it, S):
-                        sec = it.title
-                    for r in it.rows if isinstance(it, G) else ():
-                        t = getattr(r, 'title', None)
-                        if not t or not isinstance(t, str):
-                            continue
-                        sub = getattr(r, 'sub', None) or ''
-                        where = home + (' › ' + sec if sec and sec not in home else '')
-                        idx.append((t, where, (t + ' ' + sub + ' ' + sec + ' ' + home).lower(), i, r, show))
-            tab = self.flat[i][1]
-            idx.append((tab, ('打开页面 · ' + title) if tab != title else '打开页面', (tab + ' ' + title).lower(), i, None, None))
-        self.index = idx
+        key, tab, _icon, _b = self.flat[i]
+        ct = self.cats[self.cat_of[i]][1]
+        title = ct if len(self.cats[self.cat_of[i]][3]) == 1 else '%s › %s' % (ct, tab)
+        syn = SYNONYMS.get(key, '')
+        out = []
+
+        def pack(t, where, extra, row, show, page_syn=''):
+            t_low = t.lower()
+            if _pinyin is not None:
+                ft, it_ = _pinyin.keys(t)
+                fw, iw = _pinyin.keys(where)
+                title_key = (t_low + ' ' + ft + ' ' + it_).lower()
+                blob = ' '.join((title_key, extra, where, fw, iw, page_syn)).lower()
+            else:
+                title_key = t_low
+                blob = ' '.join((t_low, extra, where, page_syn)).lower()
+            out.append((t, where, blob, title_key, i, row, show))
+
+        pack(tab, ('打开页面 · ' + title) if tab != title else '打开页面', title, None, None, syn)
+        for chapter, items, show in self.page(i).chapters():
+            sec, home = '', title + (' › ' + chapter if chapter else '')
+            if chapter:
+                pack(chapter, home, title, None, show, syn)
+            for it in items:
+                if isinstance(it, S):
+                    sec = it.title
+                if isinstance(it, FoldGroup) and it.title:
+                    where_fg = home + (' › ' + sec if sec and sec not in home else '')
+                    pack(it.title, where_fg, (it.sub or '') + ' ' + sec, it, show)
+                for r in it.rows if isinstance(it, G) else ():
+                    t = getattr(r, 'title', None)
+                    if not t or not isinstance(t, str):
+                        continue
+                    sub = getattr(r, 'sub', None) or ''
+                    where = home + (' › ' + sec if sec and sec not in home else '')
+                    pack(t, where, sub + ' ' + sec, r, show)
+        return out
+
+    def _index_step(self):
+        if self.closing or self._idx_pos >= len(self.flat):
+            self.indexed = time.monotonic()
+            return False
+        try:
+            self.index.extend(self._index_page(self._idx_pos))
+        except Exception:
+            pass
+        self._idx_pos += 1
+        if self._idx_pos < len(self.flat):
+            return True
+        self.indexed = time.monotonic()
+        return False
+
+    def _ensure_index(self):
+        if self._idx_pos < len(self.flat):
+            while self._idx_pos < len(self.flat):
+                try:
+                    self.index.extend(self._index_page(self._idx_pos))
+                except Exception:
+                    pass
+                self._idx_pos += 1
+            self.indexed = time.monotonic()
+        elif time.monotonic() - self.indexed > 30:
+            self.index = []
+            self._idx_pos = 0
+            self._ensure_index()
 
     def _run_search(self):
         from ds_ui import Group as G, Info as I, Page as Pg, Result as R, Section as S
         q = self.query.strip().lower()
         if not q:
             self.search_page = None
+            self.search_hits = []
+            self.search_sel = 0
             return
-        if self.index is None or time.monotonic() - self.indexed > 20:
-            self._build_index()
-            self.indexed = time.monotonic()
+        self._ensure_index()
         terms = q.split()
         hits = [h for h in self.index if all(t in h[2] for t in terms)]
-        hits.sort(key=lambda h: (not h[0].lower().startswith(terms[0]), h[4] is not None, len(h[0])))   # a page whose name matches comes first
-        rows = [R(t, where, (lambda i=i, r=r, s=s: self.jump(i, r, s))) for t, where, _txt, i, r, s in hits[:40]]
-        self.search_page = Pg('搜索', S('找到 %d 项' % len(hits) if hits else '没有找到「%s」' % self.query.strip()),
-                              G(*rows) if rows else G(I('换个说法试试，比如「圆角」「音量」「壁纸」。', 50), card=False))
+        # Rank: exact/prefix title match > title/pinyin match > page match > shorter title
+        hits.sort(key=lambda h: (
+            not h[0].lower().startswith(terms[0]),
+            not all(t in h[3] for t in terms),
+            h[5] is not None,
+            len(h[0]),
+        ))
+        hits = hits[:40]
+        self.search_hits = hits
+        self.search_sel = min(self.search_sel, max(0, len(hits) - 1))
+        rows = [R(t, where, (lambda i=i, r=r, s=s: self.jump(i, r, s)), selected=(idx == self.search_sel))
+                for idx, (t, where, _txt, _tk, i, r, s) in enumerate(hits)]
+        self.search_page = Pg('搜索', S('找到 %d 项 · ↑↓ 选择 · 回车直达' % len(hits) if hits else '没有找到「%s」' % self.query.strip()),
+                              G(*rows) if rows else G(I('换个说法试试，比如「模糊」「blur」「dock」「快捷键」「深色」。', 50), card=False))
+
+    def _update_search_sel(self, delta):
+        if not self.search_hits or self.search_page is None:
+            return
+        self.search_sel = max(0, min(len(self.search_hits) - 1, self.search_sel + delta))
+        rows = [r for it in self.search_page.items for r in getattr(it, 'rows', []) if hasattr(r, 'selected')]
+        for idx, r in enumerate(rows):
+            r.selected = (idx == self.search_sel)
+        if rows:
+            ry = 46.0 + self.search_sel * 58.0
+            view = VIEW_BOT - VIEW_TOP0
+            if ry < self.search_page.target + 20:
+                self.search_page.target = max(0.0, ry - 40)
+            elif ry + 64 > self.search_page.target + view:
+                self.search_page.target = max(0.0, ry + 70 - view)
+        self.start_frames()
 
     def _entry_changed(self, entry):
-        if self.entry_row != 'search':
-            return
-        self.query = entry.get_text()
-        self._run_search()
-        self.start_frames()
+        if self.entry_row == 'search':
+            self.query = entry.get_text()
+            self.search_sel = 0
+            self._run_search()
+            self.start_frames()
+        elif getattr(self.entry_row, 'live_filter', False):
+            text = entry.get_text()
+            self.entry_row.value = text
+            self.entry_row.on_change(text)
+            self.start_frames()
 
     def jump(self, i, row, show=None):
         self.end_search()
@@ -1080,11 +1469,23 @@ class App:
         self.select(i)
         pg = self.page(i)
         if row is not None:
-            from ds_ui import Group as G
             y = 0.0
             found = None
             for it in pg.items:
-                if isinstance(it, G):
+                if isinstance(it, FoldGroup):
+                    if it is row:
+                        it.open = True
+                        found = y
+                    else:
+                        ry = y + it.header_h
+                        for r in it.rows:
+                            if r is row:
+                                it.open = True
+                                it.sp['o'].snap(1.0)
+                                found = ry
+                            ry += r.h
+                    y += it.h + 14
+                elif isinstance(it, Group):
                     ry = y
                     for r in it.rows:
                         if r is row:
@@ -1100,11 +1501,15 @@ class App:
         self.start_frames()
 
     def _entry_commit(self, entry):
-        if self.entry_row == 'search':      # Enter in search: open the first hit
+        if self.entry_row == 'search':      # Enter in search: open the highlighted hit
             pg = self.search_page
-            first = next((r for it in (pg.items if pg else []) for r in getattr(it, 'rows', []) if hasattr(r, 'go')), None)
-            if first is not None:
-                first.go()
+            rows = [r for it in (pg.items if pg else []) for r in getattr(it, 'rows', []) if hasattr(r, 'go')]
+            if rows:
+                rows[min(self.search_sel, len(rows) - 1)].go()
+            return
+        if getattr(self.entry_row, 'live_filter', False):
+            self.close_entry(commit=False)
+            self.start_frames()
             return
         row = self.entry_row
         text = entry.get_text().strip()
@@ -1112,7 +1517,7 @@ class App:
         self._commit_row(row, text)
         self.start_frames()
 
-    def select(self, i):
+    def select(self, i, record=True, part=''):
         self.start_frames()
         self.start_capture(None)
         if self.searching:
@@ -1122,6 +1527,13 @@ class App:
         self.last_sub[self.cat_of[i]] = i
         if i in range(len(self.flat)) and self.flat[i][0] in self.pages:
             self.pages[self.flat[i][0]].sync()
+        if record:
+            entry = (i, part or '')
+            if not self.hist or self.hist[self.hist_i] != entry:
+                self.hist = self.hist[:self.hist_i + 1] + [entry]
+                if len(self.hist) > 40:
+                    self.hist.pop(0)
+                self.hist_i = len(self.hist) - 1
         if i == self.cur:
             return
         if self.cat_of[i] != self.cat_of[self.cur]:
@@ -1129,74 +1541,68 @@ class App:
         self.prev_cur = self.cur
         self.cur = i
         self.page_t.x, self.page_t.v, self.page_t.t = 0.0, 0.0, 1.0
+        self._side_reveal(self.cat_of[i])
 
-    # ------------------------------------------------------------ categories & tabs
+    # ------------------------------------------------------------ header & breadcrumbs
     def _sub_index(self, i):
         ci = self.cat_of[i]
         return i - self.cat_of.index(ci)
 
-    def _tabs(self, ci):
-        """[(flat_index, layout, x, y, w)] in content coordinates, wrapping to more rows when needed."""
-        if ci in self._tab_cache:
-            return self._tab_cache[ci]
-        first = self.cat_of.index(ci)
-        subs = self.cats[ci][3]
-        out, x, y = [], CX0, TAB_Y
-        for j, (_k, label, _b) in enumerate(subs):
-            lay = gfx.text_layout(label, 13.5, True)
-            w = gfx.text_size(lay)[0] + 30
-            if x + w > CX0 + CW and x > CX0:
-                x, y = CX0, y + TAB_H + 8
-            out.append((first + j, lay, x, y, w))
-            x += w + 6
-        self._tab_cache[ci] = out
-        return out
-
     def vtop(self, i):
-        """Top of the scrolling content for page i (lower when the category has a tab bar)."""
-        if i == -1:
-            return VIEW_TOP0
-        ci = self.cat_of[i]
-        if len(self.cats[ci][3]) < 2:
-            return VIEW_TOP0
-        tabs = self._tabs(ci)
-        return tabs[-1][3] + TAB_H + 16
+        """Top of the content area (uniform sleek header, no double-wrapping tabs)."""
+        return VIEW_TOP0
 
     def _draw_header(self, cr):
         if self.searching and self.search_page is not None:
             return
-        txt, acc, p = self.ui.txt, self.ui.accent, self.pointer
+        txt, p = self.ui.txt, self.pointer
         ci = self.cat_of[self.cur]
-        dl(cr, gfx.text_layout(self.cats[ci][1], 26, True), CX0, 30, (*txt, 1))
-        if len(self.cats[ci][3]) < 2:
-            return
-        tabs = self._tabs(ci)
-        f = clamp(self.tab_sp.x, 0, len(tabs) - 1)
-        j0 = int(f)
-        j1 = min(j0 + 1, len(tabs) - 1)
-        t = f - j0
-        a, b = tabs[j0], tabs[j1]
-        if a[3] != b[3]:                       # moving between rows: jump instead of sliding diagonally
-            hx, hy, hw = (a if t < .5 else b)[2], (a if t < .5 else b)[3], (a if t < .5 else b)[4]
+        ctitle = self.cats[ci][1]
+        ptitle = self.flat[self.cur][1]
+        multi = len(self.cats[ci][3]) > 1
+        x = CX0
+        # Back & Forward navigation buttons when history has entries
+        if self.can_back() or self.can_forward():
+            for key, ok, sign in (('back', self.can_back(), -1), ('fwd', self.can_forward(), 1)):
+                bx, by = x + 13, 38.0
+                hot = ok and p is not None and abs(p[0] - PAD_WIN - bx) < 14 and abs(p[1] - PAD_WIN - by) < 14
+                if hot:
+                    self.ui.cursor = 'pointer'
+                cr.arc(bx, by, 13, 0, math.tau)
+                cr.set_source_rgba(*txt, (.16 if hot else .08) if ok else .03)
+                cr.fill()
+                cr.set_source_rgba(*txt, (.92 if hot else .72) if ok else .22)
+                cr.set_line_width(1.7)
+                cr.set_line_cap(1)
+                cr.set_line_join(1)
+                cr.move_to(bx + 2.5 * sign, by - 4.5)
+                cr.line_to(bx - 2.5 * sign, by)
+                cr.line_to(bx + 2.5 * sign, by + 4.5)
+                cr.stroke()
+                if ok:
+                    self.zones_side.append((key, bx - 14, by - 14, 28, 28))
+                x += 30
+            x += 8
+        if multi:
+            dl(cr, gfx.text_layout(ctitle, 12, False), x, 16, (*txt, .45))
+            dl(cr, gfx.text_layout(ptitle, 21, True), x, 33, (*txt, 1))
         else:
-            hx, hy, hw = lerp(a[2], b[2], t), a[3], lerp(a[4], b[4], t)
-        for fi, lay, x, y, w in tabs:
-            hot = p is not None and x <= p[0] - PAD_WIN <= x + w and y <= p[1] - PAD_WIN <= y + TAB_H
-            rrect(cr, x, y, w, TAB_H, TAB_H / 2)
-            cr.set_source_rgba(*txt, .12 if hot else .06)
-            cr.fill()
-            self.zones_side.append((('tab', fi), x, y, w, TAB_H))
-        rrect(cr, hx, hy, hw, TAB_H, TAB_H / 2)
-        cr.set_source_rgba(*acc, .92)
-        cr.fill()
-        cur_j = self._sub_index(self.cur)
-        for j, (fi, lay, x, y, w) in enumerate(tabs):
-            lw, lh = gfx.text_size(lay)
-            dl(cr, lay, x + (w - lw) / 2, y + (TAB_H - lh) / 2, (1, 1, 1, 1) if j == cur_j else (*txt, .7))
+            dl(cr, gfx.text_layout(ctitle, 24, True), x, 23, (*txt, 1))
 
-    # ------------------------------------------------------------ slider dragging
+    # ------------------------------------------------------------ slider & scrollbar dragging
     def _drag_begin(self, g, x, y):
         px, py = x - PAD_WIN, y - PAD_WIN
+        # Scrollbar drag
+        if self.sbar_rect is not None:
+            sx, sy, sw, sh, th, max_off = self.sbar_rect
+            if sx <= px <= sx + sw and sy <= py <= sy + sh:
+                pg = self.page(self.shown())
+                self.scroll_drag = (pg, sy, sh, th, max_off)
+                frac = clamp((py - sy - th / 2) / max(1.0, sh - th))
+                pg.target = frac * max_off
+                pg.scroll.snap(pg.target)
+                self.start_frames()
+                return
         if not (self.vtop(self.shown()) <= py <= VIEW_BOT):
             return
         for row, kind, zx, zy, zw, zh in reversed(self.ui.zones):
@@ -1208,12 +1614,25 @@ class App:
                 return
 
     def _drag_update(self, g, dx, dy):
+        if self.scroll_drag is not None:
+            pg, sy, sh, th, max_off = self.scroll_drag
+            if self.pointer is not None:
+                py = self.pointer[1] - PAD_WIN
+                frac = clamp((py - sy - th / 2) / max(1.0, sh - th))
+                pg.target = frac * max_off
+                pg.scroll.snap(pg.target)
+                self.start_frames()
+            return
         if self.drag_row is not None:
             self.drag_row.drag_y = self.drag_y0 + dy
             self.drag_row.slide_to(self.drag_x0 + dx)
             self.start_frames()
 
     def _drag_end(self, g, dx, dy):
+        if self.scroll_drag is not None:
+            self.scroll_drag = None
+            self.start_frames()
+            return
         if self.drag_row is not None:
             self.drag_row.drag_y = self.drag_y0 + dy
             self.drag_row.slide_to(self.drag_x0 + dx)
@@ -1222,25 +1641,39 @@ class App:
             self.start_frames()
 
     def _side_limit(self):
-        return max(0.0, getattr(self, 'side_total', 0.0) - (PH - SIDE_TOP - 6))
+        return max(0.0, getattr(self, 'side_total', 0.0) - (PH - SIDE_TOP - 36))
 
-    def _side_reveal(self, i):
-        if not self.side_ys or i < 0 or i >= len(self.side_ys):
+    def _side_reveal(self, ci):
+        if not self.side_ys or ci < 0 or ci >= len(self.side_ys):
             return
-        top = self.side_ys[i] - SIDE_TOP
-        if top - 30 < self.side_target:
-            self.side_target = max(0.0, top - 30)
-        elif top + ITEM_H + 30 > self.side_target + (PH - SIDE_TOP):
-            self.side_target = min(self._side_limit(), top + ITEM_H + 30 - (PH - SIDE_TOP))
+        top = self.side_ys[ci] - SIDE_TOP
+        view = PH - SIDE_TOP - 36
+        if top - 20 < self.side_target:
+            self.side_target = max(0.0, top - 20)
+        elif top + CAT_H + 80 > self.side_target + view:
+            self.side_target = min(self._side_limit(), top + CAT_H + 80 - view)
 
     def _on_scroll(self, ctl, dx, dy):
-        if self.pointer is not None and self.pointer[0] - PAD_WIN < SIDE_W:
-            return True
-        if self.entry_row != 'search':
+        if self.pointer is not None:
+            px, py = self.pointer[0] - PAD_WIN, self.pointer[1] - PAD_WIN
+            if px < SIDE_W:
+                lim = self._side_limit()
+                if lim > 1.0:
+                    self.side_target = max(0.0, min(lim, self.side_target + dy * 48))
+                    self.start_frames()
+                return True
+            # If scrolling over an open bounded Choice dropdown, scroll it instead of the page
+            for ch in self.ui.open_choices:
+                bx, by, bw, bh = ch.drop_box
+                if bx <= px <= bx + bw and by <= py <= by + bh and ch.handle_scroll(dy):
+                    self.start_frames()
+                    return True
+        if self.entry_row != 'search' and not getattr(self.entry_row, 'live_filter', False):
             self.close_entry(commit=True)
         pg = self.page(self.shown())
-        limit = max(0.0, pg.height() - (VIEW_BOT - self.vtop(self.shown())))
-        pg.target = max(0.0, min(limit, pg.target + dy * 70))
+        view_h = max(40.0, VIEW_BOT - self.vtop(self.shown()) - pg.pinned_height())
+        limit = max(0.0, pg.height() - view_h)
+        pg.target = max(0.0, min(limit, pg.target + dy * 72))
         self.start_frames()
         return True
 
@@ -1275,9 +1708,12 @@ class App:
             if combo:
                 row = self.capture_row
                 self.start_capture(None)
-                row.value = combo
-                row.set_(combo)
-                self.toast('已录制按键：%s' % combo)
+                if getattr(row, 'self_toast', False):
+                    row.set_(combo)
+                else:
+                    row.value = combo
+                    row.set_(combo)
+                    self.toast('已录制按键：%s' % combo)
                 self.start_frames()
             return True
         if self.entry.get_visible():
@@ -1287,7 +1723,32 @@ class App:
                 else:
                     self.close_entry(commit=False)
                 return True
+            if self.entry_row == 'search':
+                if name == 'Down':
+                    self._update_search_sel(1)
+                    return True
+                if name == 'Up':
+                    self._update_search_sel(-1)
+                    return True
             return False            # typing goes to the entry
+        if state & Gdk.ModifierType.ALT_MASK and name == 'Left':
+            self.back()
+            return True
+        if state & Gdk.ModifierType.ALT_MASK and name == 'Right':
+            self.forward()
+            return True
+        if name == 'Page_Down':
+            pg = self.page(self.shown())
+            view_h = max(40.0, VIEW_BOT - self.vtop(self.shown()) - pg.pinned_height())
+            pg.target = min(max(0.0, pg.height() - view_h), pg.target + view_h * .8)
+            self.start_frames()
+            return True
+        if name == 'Page_Up':
+            pg = self.page(self.shown())
+            view_h = max(40.0, VIEW_BOT - self.vtop(self.shown()) - pg.pinned_height())
+            pg.target = max(0.0, pg.target - view_h * .8)
+            self.start_frames()
+            return True
         if name == 'Escape':
             if self.searching:
                 self.end_search()

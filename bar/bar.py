@@ -42,6 +42,7 @@ from gi.repository import Gdk, Gio, GLib, GLibUnix, Gtk, Pango  # noqa: E402
 from gi.repository import Gtk4LayerShell as LS  # noqa: E402
 
 import components  # noqa: E402
+import material  # noqa: E402
 import menus  # noqa: E402
 import pix  # noqa: E402
 import importlib  # noqa: E402
@@ -928,7 +929,9 @@ class Host:
         if desk.foreign():                                 # there they always take them (umbriel/archipel.toml, hyprland/archipel.lua)
             return
         rules = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'niri'
-        file, seen = rules / 'archipel-hide.kdl', self.settings.bar['face'] == 'fused' and self.settings.glass in ('light', 'dark', 'black') and pane.melts() and not self.settings.framed
+        bar_style = 'liquid' if self.settings.glass in ('light', 'dark') else 'black' if self.settings.glass in ('black', 'white') else self.settings.glass
+        islands_match = material.style_of('bar_islands') == bar_style
+        file, seen = rules / 'archipel-hide.kdl', self.settings.bar['face'] == 'fused' and self.settings.glass in ('light', 'dark', 'black', 'white') and islands_match and pane.melts() and not self.settings.framed
         try:
             if seen != file.exists() or file.name not in (rules / 'archipel.kdl').read_text():
                 return
@@ -982,7 +985,11 @@ class Host:
         """join NAME w: may it, and where? go: its first picture is there. leave: it shrinks back. done: it is gone."""
         if 'join' in d:
             for window, bar in self.bars.values():
-                if bar.face != 'fused' or self.settings.glass not in ('light', 'dark', 'black') or not pane.melts() or not window.get_visible() or not bar.reveal.t or bar.edit:
+                if bar.face != 'fused' or self.settings.glass not in ('light', 'dark', 'black', 'white') or not pane.melts() or not window.get_visible() or not bar.reveal.t or bar.edit:
+                    continue
+                bar_style = 'liquid' if self.settings.glass in ('light', 'dark') else 'black' if self.settings.glass in ('black', 'white') else self.settings.glass
+                want_style = d.get('style')
+                if want_style and want_style != bar_style:
                     continue
                 c = next((c for c in bar.all() if c.name == d['join'] and c.w > 0), None)
                 if c is None:
@@ -993,7 +1000,7 @@ class Host:
                     continue
                 at.update(bar=bar, component=c)
                 top = bar.off + (UNITS - 34) / 2 * k
-                return dict(ok=True, x=g.x * k if g else 0.0, top=top, high=34 * k, l=(c.x - 6) * k, r=(c.x + c.w + 6) * k, k=k, light=self.settings.glass == 'light', solid=self.settings.colors['surface'] if self.settings.glass == 'black' else None,
+                return dict(ok=True, x=g.x * k if g else 0.0, top=top, high=34 * k, l=(c.x - 6) * k, r=(c.x + c.w + 6) * k, k=k, light=self.settings.glass in ('light', 'white'), solid=self.settings.colors['surface'] if self.settings.glass in ('black', 'white') else None,
                             group={'start': 0, 'center': 1}.get(next((n for n, v in bar.parts.items() if c in v), ''), 2), width=bar.get_width(),
                             spots={s[0]: [(c.x + s[1]) * k, (c.x + s[2]) * k] for s in getattr(c, 'spots', ())})
             return dict(ok=False)

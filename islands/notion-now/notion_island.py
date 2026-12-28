@@ -751,7 +751,10 @@ class NotionIsland:
                              'entry.nn-entry { background: rgba(255,255,255,.1); color: #fff; border-radius: 14px; padding: 0 14px; '
                              'min-height: 40px; font-size: 15px; caret-color: #fff; border: 1px solid rgba(255,255,255,.14); box-shadow: none; } '
                              'entry.nn-entry:focus-within { background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.35); } '
-                             'entry.nn-entry placeholder { color: rgba(255,255,255,.4); }')
+                             'entry.nn-entry placeholder { color: rgba(255,255,255,.4); } '
+                             'entry.nn-entry.light { background: rgba(0,0,0,.06); color: #17171c; caret-color: #17171c; border-color: rgba(0,0,0,.14); } '
+                             'entry.nn-entry.light:focus-within { background: rgba(0,0,0,.09); border-color: rgba(53,132,228,.7); } '
+                             'entry.nn-entry.light placeholder { color: rgba(23,23,28,.45); }')
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.win, self.da = win, da
 
@@ -1164,6 +1167,7 @@ class NotionIsland:
         self.entry.set_margin_start(int(bx - self.L + x))
         self.entry.set_margin_top(int(by + y))
         self.entry.set_size_request(int(w), int(h))
+        (self.entry.add_css_class if gfx.is_light() else self.entry.remove_css_class)('light')
         if self.entry_mode != mode:
             self.entry_mode = mode
             self.entry.set_placeholder_text(ph)
@@ -1278,7 +1282,8 @@ class NotionIsland:
         gfx.fade_begin(cr, a)
         cr.translate((1 - a) * 30, 0)
         cr.rectangle(0, 0, EW, EH)
-        cr.set_source_rgba(*BLACK, 1)
+        sheet_bg = THEME.bg if sum(THEME.bg) > .03 else BLACK
+        cr.set_source_rgba(*sheet_bg, 1)
         cr.fill()
         self._round_btn(cr, 'sheet:back', 36, 40, 15, icon_back, txt)
         title, sub = {'add': ('新建', '写一句话，或按标题直接安排'), 'detail': ('日程详情', '点标题可以改名'),

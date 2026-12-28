@@ -144,7 +144,7 @@ class Switch(Row):
         k = clamp(self.sp['k'].x)
         self.sp['k'].t = 1.0 if self.value else 0.0
         tx_, ty = x + w - PAD - 46, y + self.h / 2 - 12
-        hot = ui.zone(self, 'switch', x + w - PAD - 56, y, 56 + PAD, self.h)
+        hot = ui.zone(self, 'switch', x, y, w, self.h)
         if gfx.paper():
             gfx.paper_switch(cr, tx_, ty, 46, 24, k, .8 if hot else 0)
         else:
@@ -519,11 +519,140 @@ class Group:
         return sum(r.h for r in self.rows)
 
 
+class FoldGroup(Group):
+    """A collapsible rounded card: header shows title, summary badges or color dots, optional actions and chevron."""
+
+    def __init__(self, title, *rows, sub='', badges=None, dots=None, actions=(), open=False):
+        super().__init__(*rows, card=True)
+        self.title, self.sub = title, sub
+        self.badges, self.dots = badges, dots
+        self.actions = list(actions)
+        self.open = bool(open)
+        self.sp = {'o': Spring(1.0 if self.open else 0.0, omega=24, zeta=.85)}
+
+    @property
+    def header_h(self):
+        has_second = bool(self.sub) or bool(self._badges())
+        return 64.0 if has_second else 54.0
+
+    def _badges(self):
+        v = self.badges() if callable(self.badges) else self.badges
+        return [str(x) for x in (v or ()) if x]
+
+    def _dots(self):
+        v = self.dots() if callable(self.dots) else self.dots
+        return [str(x) for x in (v or ()) if isinstance(x, str) and x.startswith('#') and len(x) == 7]
+
+    @property
+    def h(self):
+        o = clamp(self.sp['o'].x, 0, 1)
+        return self.header_h + o * sum(r.h for r in self.rows)
+
+    def sync(self):
+        pass
+
+    def draw_header(self, ui, cr, x, y, w):
+        hh = self.header_h
+        cy = y + hh / 2
+        self.sp['o'].t = 1.0 if self.open else 0.0
+        o = clamp(self.sp['o'].x, 0, 1)
+        # chevron at far right
+        rx = x + w - PAD - 24
+        # action pills to the left of chevron
+        spans = []
+        bx = rx - 10
+        for i, (label, fn, strong) in reversed(list(enumerate(self.actions))):
+            lay = gfx.text_layout(label, 12.5, True)
+            lw, lh = gfx.text_size(lay)
+            bw = lw + 24
+            bx -= bw
+            spans.append((i, bx, bw, lay, lh, strong, fn))
+            bx -= 8
+        dots = self._dots()
+        dots_w = len(dots) * 18 + 8 if dots else 0
+        # whole header left of actions toggles collapse
+        hot = ui.zone(self, 'fold:toggle', x, y, w, hh)
+        if hot:
+            rrect(cr, x + 4, y + 3, w - 8, hh - 6, 14)
+            cr.set_source_rgba(*ui.txt, .045)
+            cr.fill()
+        title_w = max(80, bx - dots_w - (x + PAD) - 10)
+        badges = self._badges()
+        if badges or self.sub:
+            dl(cr, gfx.make_layout(self.title, 15, True, width=title_w, lines=1), x + PAD, y + 10, (*ui.txt, 1))
+            tx_ = x + PAD
+            if badges:
+                by_ = y + 34
+                for b in badges[:5]:
+                    blay = gfx.text_layout(b, 11.5, True)
+                    blw, blh = gfx.text_size(blay)
+                    bw_ = blw + 14
+                    if tx_ + bw_ > bx - dots_w - 6:
+                        break
+                    rrect(cr, tx_, by_, bw_, 20, 10)
+                    cr.set_source_rgba(*ui.accent, .18)
+                    cr.fill()
+                    dl(cr, blay, tx_ + 7, by_ + (20 - blh) / 2, (*ui.accent, 1))
+                    tx_ += bw_ + 6
+            if self.sub and tx_ < bx - dots_w - 60:
+                dl(cr, gfx.make_layout(self.sub, 12, False, width=max(40, bx - dots_w - tx_ - 10), lines=1),
+                   tx_ + (4 if badges else 0), y + 35, (*ui.txt, .48))
+        else:
+            dl(cr, gfx.make_layout(self.title, 15, True, width=title_w, lines=1), x + PAD, y + 18, (*ui.txt, 1))
+        # optional live color preview dots (collapsed or always)
+        if dots:
+            dx0 = bx - dots_w + 10
+            for j, hx in enumerate(dots[:6]):
+                try:
+                    rgb = tuple(int(hx[k:k + 2], 16) / 255.0 for k in (1, 3, 5))
+                except ValueError:
+                    continue
+                cr.arc(dx0 + j * 18, cy, 6.5, 0, math.tau)
+                cr.set_source_rgb(*rgb)
+                cr.fill_preserve()
+                cr.set_source_rgba(*ui.txt, .25)
+                cr.set_line_width(1)
+                cr.stroke()
+        # action buttons registered AFTER toggle so they take hit priority
+        for i, bx_, bw, lay, lh, strong, fn in spans:
+            by = cy - 14
+            ahot = fn is not None and ui.zone(self, 'fold:act:%d' % i, bx_, by, bw, 28)
+            rrect(cr, bx_, by, bw, 28, 14)
+            if strong:
+                cr.set_source_rgba(*ui.accent, .9 if ahot else .75)
+            else:
+                cr.set_source_rgba(*ui.txt, .16 if ahot else .08)
+            cr.fill()
+            dl(cr, lay, bx_ + 12, cy - lh / 2, (1, 1, 1, 1) if strong else (*ui.txt, .9))
+        # rotating chevron
+        cr.save()
+        cr.translate(rx + 10, cy)
+        cr.rotate(math.pi * o)
+        cr.set_source_rgba(*ui.txt, .75 if hot else .5)
+        cr.set_line_width(1.8)
+        cr.set_line_cap(1)
+        cr.move_to(-4.5, -2.5)
+        cr.line_to(0, 2.5)
+        cr.line_to(4.5, -2.5)
+        cr.stroke()
+        cr.restore()
+
+    def click(self, ui, kind, lx, ly):
+        if kind == 'fold:toggle':
+            self.open = not self.open
+        elif kind.startswith('fold:act:'):
+            i = int(kind.split(':')[2])
+            fn = self.actions[i][1]
+            if fn:
+                fn()
+
+
 class Page:
-    def __init__(self, title, *items, on_sync=None):
+    def __init__(self, title, *items, on_sync=None, pinned=None):
         self.title = title
-        self.items = items             # Section | Group
+        self.items = items             # Section | Group | FoldGroup
         self.on_sync = on_sync
+        self.pinned = list(pinned) if isinstance(pinned, (list, tuple)) else ([pinned] if pinned is not None else [])
         self.scroll = Spring(0, omega=18, zeta=.95)
         self.target = 0.0
 
@@ -551,6 +680,11 @@ class Page:
         """[(name or None, its items, call to open it)]: a page with several faces has more to be searched than what is on it now."""
         return [(None, self.items, None)]
 
+    def pinned_height(self):
+        if not self.pinned:
+            return 0.0
+        return sum(r.h for r in self.pinned) + 10.0
+
     def height(self):
         h = 0.0
         for it in self.items:
@@ -558,8 +692,13 @@ class Page:
         return h + 30
 
     def rows(self):
+        for r in self.pinned:
+            yield r
         for it in self.items:
-            if isinstance(it, Group):
+            if isinstance(it, FoldGroup):
+                yield it
+                yield from it.rows
+            elif isinstance(it, Group):
                 yield from it.rows
             else:
                 yield it
@@ -580,14 +719,29 @@ class Ui:
         self.pressed = {}
         self.view_top = 0.0
         self.view_bottom = 0.0
+        self.clip_top = -1e9
+        self.clip_bot = 1e9
         self.flash = None          # (row, until): a row reached from search glows briefly
         self.icon = None           # draw_icon(cr, name, cx, cy, size, rgba), set by the app
         self.pending_edit = None
+        self.cursor = 'default'
+        self.open_choices = []     # tracked each draw for wheel scrolling inside bounded dropdowns
 
     def zone(self, row, kind, x, y, w, h):
-        self.zones.append((row, kind, x, y, w, h))
+        y0, y1 = max(y, self.clip_top), min(y + h, self.clip_bot)
+        if y1 <= y0:
+            return False
+        self.zones.append((row, kind, x, y0, w, y1 - y0))
         p = self.pointer
-        return p is not None and x <= p[0] <= x + w and y <= p[1] <= y + h
+        hot = p is not None and x <= p[0] <= x + w and y0 <= p[1] <= y1
+        if hot:
+            if kind in ('edit', 'filter'):
+                self.cursor = 'text'
+            elif kind == 'slide':
+                self.cursor = 'grab'
+            else:
+                self.cursor = 'pointer'
+        return hot
 
     def apply(self, title, set_, value, old_get, set_back):
         self.apply_cb(title, set_, value, old_get, set_back)
@@ -599,6 +753,25 @@ class Ui:
     def press_scale(self, row, key):
         sp = row.sp.get('p:' + key)
         return 1.0 + (sp.x if sp else 0.0)
+
+    def _draw_row(self, cr, r, x, ry, w, view_h, draw_sep, card):
+        if ry + r.h >= -20 and ry <= view_h + 20:
+            hot = self.pointer is not None and x <= self.pointer[0] <= x + w and ry <= self.pointer[1] <= ry + r.h
+            if hot and r.kind == 'row' and not isinstance(r, (Cards,)):
+                rrect(cr, x + 4, ry + 3, w - 8, r.h - 6, 14)
+                cr.set_source_rgba(*self.txt, .045)
+                cr.fill()
+            if self.flash and self.flash[0] is r and time.monotonic() < self.flash[1]:
+                rrect(cr, x + 4, ry + 3, w - 8, r.h - 6, 14)
+                cr.set_source_rgba(*self.accent, .22)
+                cr.fill()
+            r.draw(self, cr, x, ry, w)
+        if draw_sep and card:
+            cr.set_source_rgba(*self.txt, .07)
+            cr.set_line_width(1)
+            cr.move_to(x + PAD, round(ry + r.h) + .5)
+            cr.line_to(x + w - PAD, round(ry + r.h) + .5)
+            cr.stroke()
 
     def draw_page(self, cr, page, x, y, w, view_h):
         """Draw a page's groups; returns nothing. Coordinates: (x, y) top-left of the content area, y already scrolled."""
@@ -613,25 +786,35 @@ class Ui:
                 rrect(cr, x, yy, w, gh, 18)
                 cr.set_source_rgba(*self.txt, .055)
                 cr.fill()
+            if isinstance(it, FoldGroup):
+                hh = it.header_h
+                if yy + hh >= -20 and yy <= view_h + 20:
+                    it.draw_header(self, cr, x, yy, w)
+                o = clamp(it.sp['o'].x, 0, 1)
+                if o > .01 and it.rows:
+                    cr.save()
+                    cr.rectangle(x, yy + hh, w, max(0.0, gh - hh))
+                    cr.clip()
+                    cr.set_source_rgba(*self.txt, .09)
+                    cr.set_line_width(1)
+                    cr.move_to(x + PAD, round(yy + hh) + .5)
+                    cr.line_to(x + w - PAD, round(yy + hh) + .5)
+                    cr.stroke()
+                    ry = yy + hh
+                    saved_zones = self.zones
+                    if not it.open:
+                        self.zones = []
+                    for i, r in enumerate(it.rows):
+                        self._draw_row(cr, r, x, ry, w, view_h, i < len(it.rows) - 1, True)
+                        ry += r.h
+                    if not it.open:
+                        self.zones = saved_zones
+                    cr.restore()
+                yy += gh + 14
+                continue
             ry = yy
             for i, r in enumerate(it.rows):
-                if ry + r.h >= -20 and ry <= view_h + 20:
-                    hot = self.pointer is not None and x <= self.pointer[0] <= x + w and ry <= self.pointer[1] <= ry + r.h
-                    if hot and r.kind == 'row' and not isinstance(r, (Cards,)):
-                        rrect(cr, x + 4, ry + 3, w - 8, r.h - 6, 14)
-                        cr.set_source_rgba(*self.txt, .045)
-                        cr.fill()
-                    if self.flash and self.flash[0] is r and time.monotonic() < self.flash[1]:
-                        rrect(cr, x + 4, ry + 3, w - 8, r.h - 6, 14)
-                        cr.set_source_rgba(*self.accent, .22)
-                        cr.fill()
-                    r.draw(self, cr, x, ry, w)
-                if i < len(it.rows) - 1 and it.card:
-                    cr.set_source_rgba(*self.txt, .07)
-                    cr.set_line_width(1)
-                    cr.move_to(x + PAD, round(ry + r.h) + .5)
-                    cr.line_to(x + w - PAD, round(ry + r.h) + .5)
-                    cr.stroke()
+                self._draw_row(cr, r, x, ry, w, view_h, i < len(it.rows) - 1, it.card)
                 ry += r.h
             yy += gh + 14
         return yy
@@ -792,7 +975,7 @@ class StyleCards(Row):
     def sync(self):
         try:
             cur = self.get()
-            if cur in [k for k, _c in self.options]:
+            if cur in [k for k, *_ in self.options]:
                 self.value = cur
         except Exception:
             pass
@@ -888,7 +1071,7 @@ class Swatches(Row):
     def sync(self):
         try:
             cur = self.get()
-            if cur in [k for k, _c in self.options]:
+            if cur in [k for k, *_ in self.options]:
                 self.value = cur
         except Exception:
             pass
@@ -997,17 +1180,22 @@ class Health(Row):
 class Result(Row):
     """A search hit: the setting's title and where it lives; clicking jumps there."""
 
-    def __init__(self, title, where, go):
+    def __init__(self, title, where, go, selected=False):
         super().__init__()
         self.title, self.where, self.go = title, where, go
+        self.selected = selected
         self.sub = where
         self.h = 58.0
 
     def draw(self, ui, cr, x, y, w):
         hot = ui.zone(self, 'go', x, y, w, self.h)
-        dl(cr, gfx.make_layout(self.title, 15, True, width=w - 80, lines=1), x + PAD, y + 10, (*ui.txt, 1))
-        dl(cr, gfx.make_layout(self.where, 12, False, width=w - 80, lines=1), x + PAD, y + 32, (*ui.txt, .5))
-        cr.set_source_rgba(*ui.txt, .8 if hot else .4)
+        if self.selected:
+            rrect(cr, x + 4, y + 3, w - 8, self.h - 6, 14)
+            cr.set_source_rgba(*ui.accent, .18)
+            cr.fill()
+        dl(cr, gfx.make_layout(self.title, 15, True, width=w - 80, lines=1), x + PAD, y + 10, (*(ui.accent if self.selected else ui.txt), 1))
+        dl(cr, gfx.make_layout(self.where, 12, False, width=w - 80, lines=1), x + PAD, y + 32, (*ui.txt, .55 if self.selected else .5))
+        cr.set_source_rgba(*(ui.accent if self.selected else ui.txt), .9 if (hot or self.selected) else .4)
         cr.set_line_width(1.8)
         cr.set_line_cap(1)
         cr.move_to(x + w - PAD - 8, y + self.h / 2 - 6)
@@ -1129,9 +1317,10 @@ class Item(Row):
 
 
 class Choice(Row):
-    """A setting with many options: the current one shows as a pill; clicking opens the list inline.
+    """A setting with many options: the current one shows as a pill; clicking opens a bounded scrollable list inline.
     options: [(value, label)] or a callable returning that (re-read each time the list opens)."""
-    OPT_H = 40.0
+    OPT_H = 38.0
+    MAX_VISIBLE = 7
 
     def __init__(self, title, sub, options, get, set_, default=None, empty='未设置'):
         super().__init__()
@@ -1142,11 +1331,28 @@ class Choice(Row):
         self.value = cur if cur is not None else default
         self.open = False
         self.base = 64.0 if sub else 54.0
+        self.scroll_y = 0.0
+        self.drop_box = (0.0, 0.0, 0.0, 0.0)
         self.spring('o', 0.0, omega=24, zeta=.85)
+
+    def _drop_h(self):
+        if not self.options:
+            return 0.0
+        return min(len(self.options), self.MAX_VISIBLE) * self.OPT_H + 8
+
+    def _max_scroll(self):
+        return max(0.0, len(self.options) * self.OPT_H - min(len(self.options), self.MAX_VISIBLE) * self.OPT_H)
+
+    def handle_scroll(self, dy):
+        mx = self._max_scroll()
+        if mx <= 1.0:
+            return False
+        self.scroll_y = max(0.0, min(mx, self.scroll_y + dy * 48.0))
+        return True
 
     @property
     def h(self):
-        return self.base + clamp(self.sp['o'].x, 0, 1) * (len(self.options) * self.OPT_H + 8)
+        return self.base + clamp(self.sp['o'].x, 0, 1) * self._drop_h()
 
     def label(self):
         return next((l for v, l in self.options if v == self.value), None) or (str(self.value) if self.value else self.empty)
@@ -1158,7 +1364,7 @@ class Choice(Row):
         pw = lw + 46
         self.title_block(ui, cr, x + PAD, y, self.title, self.sub, w - pw - 60)
         px, py = x + w - PAD - pw, y + self.base / 2 - 16
-        hot = ui.zone(self, 'open', px, py, pw, 32)
+        hot = ui.zone(self, 'open', x, y, w, self.base)
         rrect(cr, px, py, pw, 32, 16)
         cr.set_source_rgba(*ui.txt, .16 if (hot or self.open) else .08)
         cr.fill()
@@ -1178,30 +1384,50 @@ class Choice(Row):
         cr.restore()
         if o < .01:
             return
+        dh = max(0.0, self.h - self.base)
+        self.drop_box = (x, y + self.base, w, dh)
+        if self.open and self._max_scroll() > 1.0:
+            ui.open_choices.append(self)
+        self.scroll_y = max(0.0, min(self._max_scroll(), self.scroll_y))
         cr.save()
-        cr.rectangle(x, y + self.base, w, self.h - self.base)
+        cr.rectangle(x, y + self.base, w, dh)
         cr.clip()
-        oy = y + self.base
+        oy = y + self.base - self.scroll_y
+        vis_top = max(ui.view_top, y + self.base - self.OPT_H)
+        vis_bot = min(ui.view_bottom, y + self.base + dh + self.OPT_H)
         for i, (v, l) in enumerate(self.options):
             ry = oy + i * self.OPT_H
-            if ry > ui.view_bottom or ry + self.OPT_H < ui.view_top:
+            if ry > vis_bot or ry + self.OPT_H < vis_top:
                 continue
-            hot = self.open and ui.zone(self, 'opt:%d' % i, x + 8, ry, w - 16, self.OPT_H)
+            hot = self.open and ui.zone(self, 'opt:%d' % i, x + 8, max(ry, y + self.base), w - 20, min(self.OPT_H, y + self.base + dh - max(ry, y + self.base)))
             if hot:
-                rrect(cr, x + 10, ry + 2, w - 20, self.OPT_H - 4, 12)
-                cr.set_source_rgba(*ui.txt, .07)
+                rrect(cr, x + 10, ry + 2, w - 24, self.OPT_H - 4, 10)
+                cr.set_source_rgba(*ui.txt, .08)
                 cr.fill()
             sel = v == self.value
-            dl(cr, gfx.make_layout(l, 14, sel, width=w - 120, lines=1), x + PAD + 26, ry + 11, (*(ui.accent if sel else ui.txt), o * (1 if sel else .85)))
+            dl(cr, gfx.make_layout(l, 13.5, sel, width=w - 120, lines=1), x + PAD + 26, ry + 10, (*(ui.accent if sel else ui.txt), o * (1 if sel else .88)))
             if sel:
                 _glyph(cr, ('check', True), x + PAD + 8, ry + self.OPT_H / 2, ui)
+        # internal mini scrollbar when list overflows
+        mx = self._max_scroll()
+        if mx > 1.0 and dh > 24:
+            total = len(self.options) * self.OPT_H
+            th = max(24.0, (dh - 10) * (dh / total))
+            ty = y + self.base + 4 + (dh - 10 - th) * (self.scroll_y / mx)
+            rrect(cr, x + w - 10, ty, 3.5, th, 1.75)
+            cr.set_source_rgba(*ui.txt, .26 * o)
+            cr.fill()
         cr.restore()
 
     def click(self, ui, kind, lx, ly):
         if kind == 'open':
             self.open = not self.open
-            if self.open and callable(self._opts):
-                self.options = self._opts()
+            if self.open:
+                if callable(self._opts):
+                    self.options = self._opts()
+                # auto-scroll to current selection
+                idx = next((i for i, (v, _l) in enumerate(self.options) if v == self.value), 0)
+                self.scroll_y = max(0.0, min(self._max_scroll(), (idx - 2) * self.OPT_H))
             return
         i = int(kind.split(':')[1])
         new = self.options[i][0]
@@ -1577,3 +1803,218 @@ class KeyBind(Row):
             if self.recording and ui.capture_cb:
                 ui.capture_cb(None)
             ui.edit_cb(self, ui.last_zone)
+
+
+class FilterRow(Row):
+    """Full-width inline live filter box inside a page (shortcuts, wallpaper gallery, etc.)."""
+    kind = 'cards'
+
+    def __init__(self, placeholder, get, on_change):
+        super().__init__()
+        self.title = ''
+        self.ph = placeholder
+        self.get = get
+        self.on_change = on_change
+        self.live_filter = True
+        self.secret = False
+        self.instant = True
+        self.value = str(get() or '')
+        self.h = 44.0
+
+    def set_(self, v):
+        self.value = v
+        self.on_change(v)
+
+    def sync(self):
+        self.value = str(self.get() or '')
+
+    def draw(self, ui, cr, x, y, w):
+        bh = 38.0
+        by = y + (self.h - bh) / 2
+        hot = ui.zone(self, 'filter', x, by, w - (36 if self.value else 0), bh)
+        rrect(cr, x, by, w, bh, 14)
+        cr.set_source_rgba(*ui.txt, .11 if hot else .07)
+        cr.fill()
+        if ui.icon:
+            ui.icon(cr, 'search', x + 22, by + bh / 2, 15, (*ui.txt, .55))
+        shown = self.value or self.ph
+        lay = gfx.make_layout(shown, 13.5, False, width=w - 86, lines=1)
+        dl(cr, lay, x + 40, by + (bh - gfx.text_size(lay)[1]) / 2, (*ui.txt, .95 if self.value else .4))
+        if self.value:
+            cx, cy = x + w - 20, by + bh / 2
+            chot = ui.zone(self, 'clear', cx - 14, cy - 14, 28, 28)
+            cr.arc(cx, cy, 10, 0, math.tau)
+            cr.set_source_rgba(*ui.txt, .18 if chot else .1)
+            cr.fill()
+            cr.set_source_rgba(*ui.txt, .85)
+            cr.set_line_width(1.5)
+            cr.set_line_cap(1)
+            for a_, b_ in ((-3.5, -3.5), (-3.5, 3.5)):
+                cr.move_to(cx + a_, cy + b_)
+                cr.line_to(cx - a_, cy - b_)
+            cr.stroke()
+
+    def click(self, ui, kind, lx, ly):
+        if kind == 'clear':
+            self.value = ''
+            self.on_change('')
+        elif kind == 'filter' and ui.edit_cb and ui.last_zone:
+            zx, zy, zw, zh = ui.last_zone
+            ui.edit_cb(self, (zx + 34, zy, zw - 38, zh))
+
+
+class BindRow(Row):
+    """Inline keybind row: click the key combo pill directly to record a new combo right in place."""
+
+    def __init__(self, combo, title, action, custom, on_record, on_edit, on_reset=None):
+        super().__init__()
+        self.value = combo
+        self.title = title or action
+        self.sub = action if title else ''
+        self.custom = bool(custom)
+        self.on_record = on_record
+        self.on_edit = on_edit
+        self.on_reset = on_reset
+        self.recording = False
+        self.self_toast = True
+        self.h = 58.0
+
+    def set_(self, combo):
+        self.on_record(combo)
+
+    def draw(self, ui, cr, x, y, w):
+        cy = y + self.h / 2
+        rx = x + w - PAD
+        # optional Reset button (for custom overrides)
+        rst_w = 0.0
+        if self.custom and self.on_reset:
+            rlay = gfx.text_layout('还原', 12.5, True)
+            rlw, rlh = gfx.text_size(rlay)
+            rst_w = rlw + 22
+            rx -= rst_w
+            rhot = ui.zone(self, 'reset', rx, cy - 14, rst_w, 28)
+            rrect(cr, rx, cy - 14, rst_w, 28, 14)
+            cr.set_source_rgba(*ui.txt, .16 if rhot else .08)
+            cr.fill()
+            dl(cr, rlay, rx + 11, cy - rlh / 2, (*ui.txt, .88))
+            rx -= 6
+        # Edit button
+        elay = gfx.text_layout('编辑', 12.5, True)
+        elw, elh = gfx.text_size(elay)
+        ed_w = elw + 22
+        rx -= ed_w
+        ehot = ui.zone(self, 'edit', rx, cy - 14, ed_w, 28)
+        rrect(cr, rx, cy - 14, ed_w, 28, 14)
+        cr.set_source_rgba(*ui.txt, .16 if ehot else .08)
+        cr.fill()
+        dl(cr, elay, rx + 11, cy - elh / 2, (*ui.txt, .88))
+        rx -= 8
+        # Clickable key combo pill (triggers live capture!)
+        pill_text = '按下组合键…' if self.recording else self.value
+        play = gfx.make_layout(pill_text, 12.5, True, width=180, lines=1)
+        plw, plh = gfx.text_size(play)
+        pw = max(84.0, min(192.0, plw + 24))
+        rx -= pw
+        phot = ui.zone(self, 'record', rx, cy - 15, pw, 30)
+        rrect(cr, rx, cy - 15, pw, 30, 10)
+        if self.recording:
+            cr.set_source_rgba(*ui.accent, .92)
+        elif self.custom:
+            cr.set_source_rgba(*ui.accent, .24 if phot else .16)
+        else:
+            cr.set_source_rgba(*ui.txt, .16 if phot else .09)
+        cr.fill()
+        pcol = (1, 1, 1, 1) if self.recording else ((*ui.accent, 1) if self.custom else (*ui.txt, .95))
+        dl(cr, play, rx + (pw - plw) / 2, cy - plh / 2, pcol)
+        # Left title & subtitle
+        tw = max(80.0, rx - (x + PAD) - 12)
+        head = self.title + ('  ·  已自定义' if self.custom else '')
+        dl(cr, gfx.make_layout(head, 14.5, True, width=tw, lines=1), x + PAD, y + (10 if self.sub else 18), (*ui.txt, 1))
+        if self.sub:
+            dl(cr, gfx.make_layout(self.sub, 12, False, width=tw, lines=1), x + PAD, y + 32, (*ui.txt, .48))
+
+    def click(self, ui, kind, lx, ly):
+        if kind == 'record' and ui.capture_cb:
+            ui.capture_cb(None if self.recording else self)
+        elif kind == 'edit' and self.on_edit:
+            self.on_edit()
+        elif kind == 'reset' and self.on_reset:
+            self.on_reset()
+
+
+class WallpaperHero(Row):
+    """Live preview banner of whichever wallpaper (static or Wallpaper Engine) is currently active on desktop."""
+    kind = 'cards'
+    h = 148.0
+
+    def __init__(self, get_info):
+        """get_info() -> dict(title, sub, badge, is_we, surf, actions=[(label, fn, strong)])"""
+        super().__init__()
+        self.get_info = get_info
+        self._actions = []
+
+    def draw(self, ui, cr, x, y, w):
+        info = self.get_info() or {}
+        self._actions = list(info.get('actions') or ())
+        ch = self.h - 10
+        rrect(cr, x, y, w, ch, 18)
+        cr.set_source_rgba(*ui.txt, .06)
+        cr.fill()
+        # Left thumbnail
+        tx, ty, tw, th = x + 12, y + 12, 198.0, ch - 24
+        cr.save()
+        rrect(cr, tx, ty, tw, th, 12)
+        cr.clip()
+        surf = info.get('surf')
+        if surf is not None:
+            s = max(tw / surf.get_width(), th / surf.get_height())
+            cr.translate(tx + tw / 2, ty + th / 2)
+            cr.scale(s, s)
+            cr.set_source_surface(surf, -surf.get_width() / 2, -surf.get_height() / 2)
+            cr.paint()
+        else:
+            g = cairo.LinearGradient(tx, ty, tx + tw, ty + th)
+            g.add_color_stop_rgb(0, .18, .26, .48)
+            g.add_color_stop_rgb(1, .45, .28, .48)
+            cr.set_source(g)
+            cr.paint()
+        # Badge pill at top-left of thumb
+        badge = info.get('badge') or ''
+        if badge:
+            blay = gfx.text_layout(badge, 11, True)
+            blw, blh = gfx.text_size(blay)
+            rrect(cr, tx + 8, ty + 8, blw + 16, 20, 10)
+            if info.get('is_we'):
+                cr.set_source_rgba(*ui.accent, .92)
+            else:
+                cr.set_source_rgba(.05, .06, .09, .78)
+            cr.fill()
+            dl(cr, blay, tx + 16, ty + 8 + (20 - blh) / 2, (1, 1, 1, .96))
+        cr.restore()
+        # Right text & quick action buttons
+        ix = tx + tw + 18
+        iw = max(100.0, x + w - ix - 16)
+        dl(cr, gfx.make_layout(info.get('title') or '未设置壁纸', 16, True, width=iw, lines=1), ix, y + 16, (*ui.txt, 1))
+        dl(cr, gfx.make_layout(info.get('sub') or '', 12.5, False, width=iw, lines=2), ix, y + 42, (*ui.txt, .55))
+        bx, by = ix, y + ch - 44
+        for i, (label, fn, strong) in enumerate(self._actions):
+            lay = gfx.text_layout(label, 12.5, True)
+            lw, lh = gfx.text_size(lay)
+            bw = lw + 26
+            if bx + bw > x + w - 12:
+                break
+            hot = ui.zone(self, 'act:%d' % i, bx, by, bw, 32)
+            rrect(cr, bx, by, bw, 32, 16)
+            if strong:
+                cr.set_source_rgba(*ui.accent, .92 if hot else .8)
+            else:
+                cr.set_source_rgba(*ui.txt, .16 if hot else .09)
+            cr.fill()
+            dl(cr, lay, bx + 13, by + 16 - lh / 2, (1, 1, 1, 1) if strong else (*ui.txt, .92))
+            bx += bw + 8
+
+    def click(self, ui, kind, lx, ly):
+        if kind.startswith('act:'):
+            i = int(kind[4:])
+            if i < len(self._actions) and self._actions[i][1]:
+                self._actions[i][1]()

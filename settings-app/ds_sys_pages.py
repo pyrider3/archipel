@@ -775,9 +775,20 @@ def _set_dnd(on):
     return S.ok(['busctl', '--user', 'call', 'dev.pr.Notifd', '/dev/pr/Notifd', 'dev.pr.Notifd', 'SetDND', 'b', 'true' if on else 'false'])
 
 
+def _ago_text(ts):
+    d = max(0, int(time.time() - int(ts or 0)))
+    if d < 60:
+        return '刚刚'
+    if d < 3600:
+        return '%d 分钟前' % (d // 60)
+    if d < 86400:
+        return '%d 小时前' % (d // 3600)
+    return '%d 天前' % (d // 86400)
+
+
 def page_home(app):
-    def go(key):
-        return lambda: app.go(key)
+    def go(key, part='', flash_title=''):
+        return lambda: app.go(key, part=part, flash_title=flash_title)
 
     import theme_engine as TE
     t = {
@@ -789,20 +800,44 @@ def page_home(app):
         'saver': dict(title='省电模式', icon='leaf', set=lambda v: S.power_set_profile('power-saver' if v else 'balanced'), go=go('power')),
     }
     tiles = Tiles([t[k] for k in ('dark', 'wifi', 'bt', 'night', 'dnd', 'saver')])
-    touch = Touch()
-    vol = Step('音量', None, 0, 150, lambda: S.audio_volume('sinks'), wrap(touch, 'vol', lambda v: S.audio_set_volume('sinks', v)), 50, step=1, suffix='%')
-    vol.live_apply = True
-    rows = [vol]
-    if S.brightness() is not None:
-        bright = Step('亮度', None, 1, 100, S.brightness, wrap(touch, 'br', S.brightness_set), 50, step=1, suffix='%')
-        bright.live_apply = True
-        rows.append(bright)
-    else:
-        bright = None
-    st = {'summary': ''}
+    st = {'summary': '', 'has_recent': False}
+    prof_g = Group()
+    recent_g = Group()
 
     def summary():
-        return st['summary'] or '正在读取…'
+        return st['summary'] or '正在读取当前桌面状态…'
+
+    def rebuild_cards():
+        # Quick Profile Switcher
+        profs = B.profiles_list()
+        if profs:
+            prows = []
+            for p in profs[:4]:
+                def apply_p(pid=p['id'], nm=p['name']):
+                    def fn():
+                        ok = B.profile_apply(pid)
+                        for k, pg in list(app.pages.items()):
+                            if k != 'home':
+                                pg.sync()
+                        rebuild_cards()
+                        app.toast(('已切换到方案「%s」' % nm) if ok else '切换失败')
+                    return fn
+                prows.append(Item(p['name'], '%s · 顶栏 %s · 风格 %s' % (p['saved_at'], p['face'], p['style']),
+                                  None, [('切换', apply_p(), True)]))
+            prows.append(Item('管理全部配置方案与备份', '保存新方案、导入导出或回滚快照', None, [('去管理', go('presets'), False)], on_click=go('presets')))
+            prof_g.rows = prows
+        else:
+            prof_g.rows = [Item('保存当前桌面为一套方案', '像 Noctalia / DMS 一样一键保存与切换整套配色、顶栏与窗口布局',
+                                None, [('去保存', go('presets'), True)], on_click=go('presets'))]
+        # Recent edits
+        rec = B.recent_list(6)
+        st['has_recent'] = bool(rec)
+        recent_g.rows = [
+            Item(r['title'], '%s · %s' % (r.get('page_title') or r['page'], _ago_text(r.get('at'))),
+                 None, [('直达', go(r['page'], r.get('part', ''), r['title']), False)],
+                 on_click=go(r['page'], r.get('part', ''), r['title']))
+            for r in rec
+        ]
 
     def refresh():
         is_dark = TE.system_scheme_get() == 'dark'
@@ -814,19 +849,21 @@ def page_home(app):
         prof = {'power-saver': '省电', 'balanced': '平衡', 'performance': '性能'}.get(S.power_profile(), '')
         pal_id = TE.current_palette_id()
         pal_name = TE.PALETTE_BY_ID.get(pal_id, {}).get('name', '壁纸取色' if pal_id == 'wallpaper' else pal_id)
+        face_name = {'fused': '连体玻璃', 'capsules': '胶囊', 'words': '纯文字', 'stickers': '贴纸'}.get(B.ncfg_get('bar.default.face', 'capsules'), '')
         subs = {'dark': ('深色 · ' if is_dark else '浅色 · ') + pal_name,
                 'wifi': d['ssid'] if (on['wifi'] and d['ssid']) else ('未连接' if on['wifi'] else '关'),
                 'bt': ('、'.join(x['name'] for x in paired) if paired else '开，未连接') if on['bt'] else '关',
                 'night': ('开' if on['night'] else '关') + ' · %d K' % int(B.ncfg_get('nightlight.temperature_night', 4000)),
                 'dnd': '只有紧急通知会响' if on['dnd'] else '关',
                 'saver': '当前：%s' % prof if prof else ''}
-        v, br = S.audio_volume('sinks'), S.brightness()
-        parts = []
+        parts = ['%s · %s' % ('深色' if is_dark else '浅色', pal_name)]
+        if face_name:
+            parts.append('顶栏 %s' % face_name)
         if b:
             parts.append('电池 %d%%%s' % (b['capacity'], '（接电源）' if b['ac'] else ''))
         if d.get('ip'):
             parts.append('IP %s' % d['ip'])
-        parts.append('今天 %s' % time.strftime('%-m 月 %-d 日 %A').replace('Monday', '周一').replace('Tuesday', '周二').replace('Wednesday', '周三')
+        parts.append(time.strftime('%-m月%-d日 %A').replace('Monday', '周一').replace('Tuesday', '周二').replace('Wednesday', '周三')
                      .replace('Thursday', '周四').replace('Friday', '周五').replace('Saturday', '周六').replace('Sunday', '周日'))
 
         def apply():
@@ -834,23 +871,29 @@ def page_home(app):
                 if time.monotonic() - it.get('touched', 0) > 3:
                     it['on'] = on[k]
                 it['sub'] = subs[k]
-            if not touch.fresh('vol') and not vol.dragging:
-                vol.value = v
-            if bright is not None and br is not None and not touch.fresh('br') and not bright.dragging:
-                bright.value = br
             st['summary'] = ' · '.join(parts)
+            rebuild_cards()
         ui_do(app, apply)
 
-    links = Links([('theme', '主题与色盘', '深浅色、10 套色盘、壁纸取色', 'palette'), ('wallpaper', '壁纸', '多屏壁纸与幻灯片轮播', 'image'),
-                   ('style', '整体风格', '黑色岛、通透液态、Material', 'sparkle'), ('parts', '顶栏', '每一块单独设，拖着换位置', 'bar'),
-                   ('rules', '窗口规则', '按应用浮动、列宽、模糊、透明', 'window'), ('lock', '锁屏', '模糊、时钟格式、欢迎语', 'lock'),
-                   ('shortcuts', '快捷键', '按键录制与自定义 niri 键位', 'shortcut'), ('presets', '方案与备份', '保存切换方案、导出与回滚', 'layers'),
-                   ('services', '服务与状态', '组件监控与后台服务热开关', 'pulse')],
-                  lambda k: go(k)())
+    links = Links([
+        ('theme', '主题与风格', '深浅色、材质、色盘与取色', 'palette'),
+        ('wallpaper', '壁纸', '静态图库与动态壁纸统一管理', 'image'),
+        ('parts', '顶栏组件', '拖拽排列与单组件微调', 'bar'),
+        ('glass', '透明与模糊', '窗口透明、磨砂与终端单独设', 'sparkle'),
+        ('rules', '窗口规则', '点选窗口设浮动、不透明与隐私', 'window'),
+        ('shortcuts', '快捷键', '搜索过滤、行内直接录制改绑', 'shortcut'),
+    ], lambda k: go(k)())
+    rebuild_cards()
     live(app, 'home', refresh, 3)
-    return Page('首页',
-        Group(Info(summary, 40), card=False),
+    return Page(
+        '首页',
+        Group(Info(summary, 38), card=False),
         Group(tiles, card=False),
-        Group(*rows),
-        Section('常用设置'),
-        Group(links, card=False))
+        Section('一键切换桌面方案', '快速切换整套外观、顶栏与窗口配置'),
+        prof_g,
+        Section('最近修改的设置', '点一下直接跳回那一行继续调整').when(lambda: st['has_recent']),
+        recent_g.when(lambda: st['has_recent']),
+        Section('高频直达'),
+        Group(links, card=False),
+        on_sync=rebuild_cards,
+    )

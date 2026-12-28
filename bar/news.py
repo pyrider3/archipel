@@ -184,8 +184,11 @@ class News(facts.Facts):
         rows = sorted((w for w in self.spaces.values() if w.get('output') == output), key=lambda w: w.get('idx', 0))
         out = []
         for w in rows:
-            inside = [x for x in self.windows.values() if x.get('workspace_id') == w['id']]
-            front = self.windows.get(w.get('active_window_id')) or (inside[0] if inside else None)
+            inside = [x for x in self.windows.values() if x.get('workspace_id') == w['id'] and not x.get('is_minimized')]
+            front = self.windows.get(w.get('active_window_id'))
+            if front and front.get('is_minimized'):
+                front = None
+            front = front or (inside[0] if inside else None)
             out.append((w['id'], bool(w.get('is_active')), title_of(front.get('app_id')) if front and front.get('workspace_id') == w['id'] else '', len(inside)))
         return out
 

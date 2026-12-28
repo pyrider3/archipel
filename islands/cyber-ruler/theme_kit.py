@@ -60,9 +60,11 @@ def glass_on():
     if now - _STYLE['t'] > 1.0:
         _STYLE['t'] = now
         try:
-            kind = _json.load(open(_os.path.expanduser('~/.local/state/desk-style/style.json'))).get('style')
+            d = _json.load(open(_os.path.expanduser('~/.local/state/desk-style/style.json')))
+            ov = (d.get('parts') or {}).get('bar') if isinstance(d, dict) else None
+            kind = ov if ov in ('black', 'liquid', 'glass', 'material') else d.get('style')
             _STYLE['v'] = kind in ('glass', 'liquid')
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):
             _STYLE['v'] = False
     return _STYLE['v']
 

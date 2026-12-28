@@ -120,7 +120,7 @@ class Model:
                                  if output == 'default' or w.get('output') == output), key=lambda w: w['idx'])
             windows = {k: dict(v) for k, v in self.windows.items()}
         for w in workspaces:
-            members = [v for v in windows.values() if v.get('workspace_id') == w['id']]
+            members = [v for v in windows.values() if v.get('workspace_id') == w['id'] and not v.get('is_minimized')]
             window = next((v for v in members if v.get('is_focused')), None) or windows.get(w.get('active_window_id')) or next(iter(members), {})
             w['columns'] = window_columns(members)
             w['focused_window'] = window.get('id')

@@ -24,9 +24,9 @@ PALETTE = HOUSE / 'palette.json'
 STYLE = STATE / 'desk-style/style.json'                    # what the islands are made of
 
 
-def tone(choice):
-    """What the pieces of the bar are made of: light or dark glass, solid black or white, or material."""
-    style = read_json(STYLE).get('style') or 'black'
+def tone(choice, part='bar'):
+    """What the pieces of the bar (or switch) are made of: light or dark glass, solid black or white, or material."""
+    style = material.style_of(part)
     if style == 'material':
         return 'material'
     if style == 'black':
@@ -120,10 +120,10 @@ class Settings:
         return [CONFIG, STORE, PALETTE]
 
     def changed(self):
-        return stamp(self.paths()) != self.stamp or material.look() != self.look or stamp([STYLE]) != self.styled
+        return stamp(self.paths()) != self.stamp or material.look('bar') != self.look or stamp([STYLE]) != self.styled
 
     def load(self):
-        self.stamp, self.look, self.styled = stamp(self.paths()), material.look(), stamp([STYLE])
+        self.stamp, self.look, self.styled = stamp(self.paths()), material.look('bar'), stamp([STYLE])
         mine = read_toml(CONFIG) if CONFIG.exists() else {}
         if mine is None:
             self.error = 'config.toml 有语法错误，继续用上一次的设置'       # a typo must not take the bar away
@@ -163,15 +163,22 @@ class Settings:
         raw_tone = own.get('tone', self.bar['tone'])
         if raw_tone in ('light', 'dark'):
             bar_mode = raw_tone
-        elif self.look[0] or read_json(STYLE).get('style') == 'liquid':
+        elif self.look[0] or material.style_of('bar') == 'liquid':
             bar_mode = 'dark' if self.look[1] else 'light'
         else:
             bar_mode = shell_mode
         bar_dark = bar_mode == 'dark'
         self.bar_dark = bar_dark
+        raw_island = theme_cfg.get('island_tone', 'auto')
+        if raw_island in ('light', 'dark'):
+            island_mode = raw_island
+        elif raw_island == 'bar':
+            island_mode = bar_mode
+        else:
+            island_mode = shell_mode
+        self.island_mode = island_mode
         store_colors = {k: v for k, v in table(self.store.get('colors')).items() if isinstance(v, str) and v.startswith('#') and len(v) == 7}
-        plain_base = dict(COLORS, **self.palette(shell_mode))
-        plain_base.update(self.paper(accent=plain_base['accent']))
+        plain_base = dict(COLORS, **self.palette(island_mode))
         self.plain = dict(plain_base, **store_colors, **table(self.mine.get('colors')))      # for the islands: a look of the bar is not theirs
         self.colors = dict(COLORS, **self.palette(bar_mode))
         self.colors.update(self.paper(bar_dark, accent=self.colors['accent']))
@@ -183,7 +190,7 @@ class Settings:
             self.colors.update(text='#ffffff')
         self.glass = ''
         if face == 'fused':
-            self.glass = tone(bar_mode)
+            self.glass = tone(bar_mode, 'bar')
             if self.glass in ('light', 'white'):
                 self.colors.update(text='#17171c', soft='#70717a')
                 if self.glass == 'white' and sum(int(self.colors['surface'][i:i + 2], 16) for i in (1, 3, 5)) < 380:
@@ -196,6 +203,29 @@ class Settings:
             self.colors['soft'] = '#8a8c96' if bar_dark else '#646670'
         self.colors.update(store_colors)
         self.colors.update(table(self.mine.get('colors')))
+        # Window switcher resolves its own independent material style ('switch') + island_mode
+        sw_mode = island_mode
+        sw_dark = sw_mode == 'dark'
+        self.switch_glass = tone(sw_mode, 'switch')
+        sw_cols = dict(COLORS, **self.palette(sw_mode))
+        if self.switch_glass == 'material':
+            _m, _d, own_acc = material.look('switch')
+            try:
+                c = material.roles(material.from_hex(own_acc or store_colors.get('accent') or sw_cols['accent']), sw_dark)
+                sw_cols.update({mine: material.to_hex(c[his]) for mine, his in (('accent', 'primary'), ('text', 'text'), ('surface', 'panel'), ('bg', 'surface'), ('error', 'error'))})
+            except ValueError:
+                pass
+        elif self.switch_glass in ('light', 'white'):
+            sw_cols.update(text='#17171c', soft='#70717a')
+            if self.switch_glass == 'white' and sum(int(sw_cols['surface'][i:i + 2], 16) for i in (1, 3, 5)) < 380:
+                sw_cols['surface'] = '#ffffff'
+        else:
+            sw_cols.update(text='#f5f6fa', soft='#a5a7b2')
+            if self.switch_glass == 'black' and sum(int(sw_cols['surface'][i:i + 2], 16) for i in (1, 3, 5)) > 380:
+                sw_cols['surface'] = '#000000'
+        sw_cols.update(store_colors)
+        sw_cols.update(table(self.mine.get('colors')))
+        self.switch_colors = sw_cols
 
     def table(self, *path):
         """What the settings app and config.toml say together, such as table('component', 'clock')."""

@@ -3,6 +3,8 @@ binds {
     Mod+Space repeat=false hotkey-overlay-title="Launcher" { spawn-sh "~/.local/bin/archipel launch"; }
     Mod+Slash repeat=false hotkey-overlay-title="一句话" { spawn-sh "~/.local/bin/archipel say"; }
     Mod+B repeat=false hotkey-overlay-title="Toggle top bar" { spawn-sh "~/.local/bin/archipel toggle"; }
+    Mod+X repeat=false hotkey-overlay-title="最小化窗口" { minimize-window; }
+    Mod+Shift+X repeat=false hotkey-overlay-title="还原最小化窗口" { unminimize-window; }
     Mod+Shift+S repeat=false hotkey-overlay-title="Screenshot a region" { spawn-sh "~/.local/bin/archipel-screenshot"; }
     Super+Alt+L repeat=false hotkey-overlay-title="Lock Screen" { spawn-sh "~/.local/bin/archipel-lock"; }
     XF86MonBrightnessUp allow-when-locked=true { spawn-sh "~/.local/bin/archipel-brightness up"; }

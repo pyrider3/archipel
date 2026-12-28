@@ -705,21 +705,34 @@ def niri_bind_delete(combo):
     return niri_set('binds', binds)
 
 
+def niri_bind_rebind(old_combo, new_combo, cmd='', action='', title=''):
+    """Atomically rebind a shortcut (replacing old_combo if it was custom) with niri validation."""
+    new_combo = (new_combo or '').strip()
+    if not new_combo or not re.fullmatch(r'[A-Za-z0-9_+.-]+', new_combo):
+        return False
+    binds = niri_custom_binds()
+    if old_combo and old_combo != new_combo:
+        binds.pop(old_combo, None)
+    binds[new_combo] = dict(cmd=cmd.strip(), action=action.strip(), title=title.strip())
+    return niri_set('binds', binds)
+
+
 def niri_binds_all():
     """Read all keybinds from niri config.kdl + includes (plus our custom overrides)."""
     if UMBRIEL:
-        seen = {k: dict(combo=k, title='', action=what, custom=False) for k, what in umb.binds()}
+        seen = {k: dict(combo=k, title='', action=what, kind='action', custom=False) for k, what in umb.binds()}
     elif HYPRLAND:
-        seen = {k: dict(combo=k, title='', action=what, custom=False) for k, what in hypr.binds()}
+        seen = {k: dict(combo=k, title='', action=what, kind='cmd', custom=False) for k, what in hypr.binds()}
     else:
         seen = {}
     for name, _args, _props, inner in _kdl(NIRI_CFG, deep=True) if not (UMBRIEL or HYPRLAND) else ():
         if name != 'binds':
             continue
         for bname, _ba, bprops, binner in inner:
-            act_parts = []
+            act_parts, is_cmd = [], False
             for cn, cargs, _cp, _ci in binner:
                 if cn in ('spawn', 'spawn-sh') and cargs:
+                    is_cmd = True
                     act_parts.append(' '.join(cargs))
                 else:
                     act_parts.append(cn + (' ' + ' '.join(cargs) if cargs else ''))
@@ -727,6 +740,7 @@ def niri_binds_all():
                 combo=bname,
                 title=str(bprops.get('hotkey-overlay-title') or ''),
                 action=' ; '.join(act_parts) if act_parts else '—',
+                kind='cmd' if is_cmd else 'action',
                 custom=False,
             )
     for combo, spec in niri_custom_binds().items():
@@ -735,6 +749,7 @@ def niri_binds_all():
                 combo=combo,
                 title=str(spec.get('title') or ''),
                 action=spec.get('action') or spec.get('cmd') or '—',
+                kind='action' if spec.get('action') else 'cmd',
                 custom=True,
             )
     return list(seen.values())
@@ -767,6 +782,22 @@ def windows_open():
         ids = []
     ids = sorted({i for i in ids if i} | set(niri_get('apps') or {}))
     return [(i, app_name(i)) for i in ids]
+
+
+def pick_window():
+    """Let the user click any window on screen (niri pick-window) and return (app_id, title)."""
+    if UMBRIEL or HYPRLAND:
+        return None, None
+    rc, out, _ = run(['niri', 'msg', '-j', 'pick-window'], timeout=60)
+    if rc != 0 or not out:
+        return None, None
+    try:
+        w = json.loads(out)
+        if isinstance(w, dict) and w.get('app_id'):
+            return str(w['app_id']), str(w.get('title') or '')
+    except (ValueError, TypeError):
+        pass
+    return None, None
 
 
 def app_name(app):
@@ -1081,6 +1112,18 @@ def bundle_apply(bundle):
         diff = {k: None for k in old if k not in bundle['niri']}
         diff.update(bundle['niri'])
         niri_set_many(diff)
+    m = bundle['settings'].get('minimize')
+    if isinstance(m, dict):
+        st = m.get('style') if m.get('style') in ('genie', 'scale', 'drop') else 'genie'
+        ms = max(160, min(900, int(m.get('duration') or 420)))
+        mf = STATE / 'archipel/minimize-style'
+        try:
+            mf.parent.mkdir(parents=True, exist_ok=True)
+            tmp = mf.with_suffix('.tmp')
+            tmp.write_text('%s\t%d\n' % (st, ms))
+            os.replace(tmp, mf)
+        except OSError:
+            pass
     return True
 
 
@@ -1214,3 +1257,31 @@ def open_path(path):
         return True
     except OSError:
         return False
+
+
+# ------------------------------------------------------------ recent edits (shown on Home)
+RECENT_FILE = STATE / 'settings-recent.json'
+
+
+def recent_list(limit=6):
+    try:
+        data = json.loads(RECENT_FILE.read_text())
+        if isinstance(data, list):
+            return [x for x in data if isinstance(x, dict) and x.get('title') and x.get('page')][:limit]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def recent_push(title, page, page_title='', part=''):
+    if not title or not page:
+        return
+    items = [x for x in recent_list(20) if not (x.get('title') == title and x.get('page') == page and x.get('part', '') == (part or ''))]
+    items.insert(0, dict(title=str(title), page=str(page), page_title=str(page_title or ''), part=str(part or ''), at=int(time.time())))
+    try:
+        RECENT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = RECENT_FILE.with_suffix('.tmp')
+        tmp.write_text(json.dumps(items[:8], ensure_ascii=False))
+        os.replace(tmp, RECENT_FILE)
+    except OSError:
+        pass

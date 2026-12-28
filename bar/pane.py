@@ -86,13 +86,14 @@ class Pane:
         self.look()
 
     def look(self):
-        """Which style do the islands have? True if that is news."""
+        """Which style does the bar have? True if that is news."""
         try:
             stamp = os.stat(STYLE).st_mtime_ns
             if stamp == self.stamp:
                 return False
-            style = json.loads(STYLE.read_text()).get('style', '')
-            self.stamp, was, self.style = stamp, self.style, 'liquid' if style == 'glass' else style
+            import material
+            style = material.style_of('bar', force=True)
+            self.stamp, was, self.style = stamp, self.style, style
         except (OSError, ValueError, AttributeError):
             return False
         return was != self.style

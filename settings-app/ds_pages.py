@@ -13,7 +13,11 @@ import sysb as S
 import theme_engine as TE
 from gi.repository import GLib
 from ds_map import BarMap, WinMap
-from ds_ui import AppRow, BarCards, Button, Cards, Choice, ColorPick, Group, Health, Info, Item, Page, Section, Seg, Step, StyleCards, Swatches, Switch, Text
+from ds_ui import (
+    AppRow, BarCards, Button, Cards, Choice, ColorPick, FilterRow, FoldGroup,
+    Group, Health, Info, Item, Page, Section, Seg, Step, StyleCards, Swatches,
+    Switch, Text, WallpaperHero,
+)
 
 NOTION = Path.home() / '.local/state/notion-now/preferences.json'
 WALL_DIR = Path.home() / 'Pictures/wall'
@@ -62,6 +66,8 @@ def page_notifications(app):
         Section('样式', '新通知和历史通知的外观与出场方式'),
         Group(Seg('通知样式', '切换立即生效', [('card', '深色卡片'), ('frost', '亮色磨砂'), ('island', '灵动岛'), ('capsule', '栏内胶囊'), ('bell', '铃铛摇出')],
                   lambda: get('style', 'card'), lambda v: set_('style', v), 'card'),
+              Seg('通知材质', '可单独为通知开启通透液态或保持纯色', TE.STYLE_CHOICES,
+                  lambda: TE.part_style_get('notif'), lambda v: TE.part_style_set('notif', v), 'auto'),
               Button('发送测试通知', '预览当前通知样式、位置与音效', '测试', send_test)),
         Section('弹窗位置与尺寸', '仅「深色卡片」和「亮色磨砂」模式支持调整位置与卡片宽度').when(is_toast),
         Group(Choice('弹出位置', None, [('top-right', '右上角'), ('top-left', '左上角'), ('top-center', '顶部居中'), ('bottom-right', '右下角'), ('bottom-left', '左下角')],
@@ -166,138 +172,232 @@ def page_hub(app):
         Group(Switch('事件提示', '麦克风、Wi-Fi、蓝牙、勿扰、大小写锁定这些变化时，在中间说一句', lambda: get('events', False), lambda v: set_('events', v), False)).when(face('words', 'stickers')))
 
 
-def page_wallpaper(app):
-    # thumbnails load only when scrolled into view, so the whole folder can be listed
-    files = sorted([p for p in WALL_DIR.rglob('*') if p.suffix.lower() in IMG_EXT])[:1000] if WALL_DIR.exists() else []
-    outs = S.outputs()
-    targets = [('', '全部屏幕（默认）')] + [(o['name'], ('内置屏幕 · ' if o['name'].startswith('eDP') else '') + o['name']) for o in outs]
-    state = {'target': '', 'cur': B.wall_get(), 'we': bool(B.we_current())}
-    thumbs = {}
+class WallpaperPage(Page):
+    """Unified Wallpaper hub: live active hero preview + Static gallery & Dynamic (Wallpaper Engine) switcher."""
 
-    def sync_we():
-        state['we'] = bool(B.we_current())
-        state['cur'] = cur_wall()
+    def __init__(self, app):
+        self.app = app
+        self.part = 'we' if app.part == 'we' else 'static'
+        self.files = []
+        self.we_items = []
+        self.outs = []
+        self.thumbs = {}
+        self.st = {'target': '', 'cur': B.wall_get(), 'we': B.we_current(), 'q': ''}
+        self.static_cards = Cards([], 3, self._pick_static, lambda: self.st['cur'])
+        self.we_cards = Cards([], 3, self._pick_we, lambda: self.st['we'], labels=True)
+        self.static_gallery_sec = Section('静态图库', '~/Pictures/wall · 加载中…')
+        self.we_gallery_sec = Section('Wallpaper Engine 创意工坊', '加载中…')
+        self.target_choice = Choice('应用到屏幕', '多显示器时可按屏幕分别指定静态壁纸',
+                                    self._target_opts, lambda: self.st['target'], self._set_target, '')
+        self.mode_seg = Seg('壁纸类型', None, [('static', '静态壁纸'), ('we', '动态壁纸 (Wallpaper Engine)')],
+                            lambda: self.part, self._set_mode, 'static')
+        self.hero = WallpaperHero(self._hero_info)
+        self.filter_row = FilterRow('按名称筛选图库…', lambda: self.st['q'], self._set_filter)
 
-    def stop_we():
-        def work():
-            B.we_stop()
-            state['we'] = False
-            GLib.idle_add(app.toast, '已停止动态壁纸，现在显示静态壁纸')
-            app.request_draw()
-        threading.Thread(target=work, daemon=True).start()
+        slide_opts = [(0, '关闭'), (5, '每 5 分钟'), (10, '每 10 分钟'), (15, '每 15 分钟'), (30, '每 30 分钟'), (60, '每 1 小时'), (120, '每 2 小时')]
+        fit_labels = {'cover': '裁剪铺满', 'contain': '完整适应', 'fill': '拉伸填充'}
+        self.static_opts = FoldGroup(
+            '多屏、缩放与定时轮播',
+            self.target_choice,
+            Button('上一张', None, '切换', self._nav('previous')),
+            Button('下一张', None, '切换', self._nav('next')),
+            Button('随机一张', None, '换一张', self._nav('random')),
+            Button('清除该屏独立壁纸', '恢复跟随默认壁纸', '跟随默认', self._clear_mon).when(lambda: bool(self.st['target'])),
+            Seg('填充方式', None, [('cover', '裁剪铺满'), ('contain', '完整适应'), ('fill', '拉伸填充')], *C('wallpaper.fit', 'cover'), 'cover'),
+            Step('切换过渡时长', '0 ms 为瞬切', 0, 2500, *C('wallpaper.transition_ms', 900), 900, step=100, suffix=' ms'),
+            Choice('定时自动换壁纸', '从 ~/Pictures/wall 自动轮播', slide_opts, *C('wallpaper.slideshow_min', 0), 0),
+            Seg('轮播顺序', None, [('random', '随机'), ('next', '按顺序')], *C('wallpaper.slideshow_order', 'random'), 'random').when(lambda: (B.ncfg_get('wallpaper.slideshow_min', 0) or 0) > 0),
+            sub='展开调节多显示器独立壁纸、缩放填充与定时轮播',
+            badges=lambda: [
+                fit_labels.get(B.ncfg_get('wallpaper.fit', 'cover'), '裁剪铺满'),
+                *(['每 %d 分钟轮播' % int(B.ncfg_get('wallpaper.slideshow_min', 0))] if (B.ncfg_get('wallpaper.slideshow_min', 0) or 0) > 0 else []),
+                *(['屏幕 %s' % self.st['target']] if self.st['target'] else []),
+            ],
+            open=False,
+        )
 
-    def cur_wall():
-        t = state['target']
+        g_scale, s_scale = self._we_pref('scaling')
+        g_fps, s_fps = self._we_pref('fps')
+        g_sil, s_sil = self._we_pref('silent')
+        g_vol, s_vol = self._we_pref('volume')
+        scale_labels = {'fill': '填充', 'fit': '适应', 'stretch': '拉伸', 'default': '默认'}
+        self.we_opts = FoldGroup(
+            '动态壁纸播放设置',
+            Seg('缩放方式', None, [('fill', '填充'), ('fit', '适应'), ('stretch', '拉伸'), ('default', '默认')], g_scale, s_scale, 'fill'),
+            Seg('帧率上限', '越低越省电', [(15, '15 fps'), (30, '30 fps'), (60, '60 fps')], g_fps, s_fps, 30),
+            Switch('静音播放', None, g_sil, s_sil, False),
+            Step('播放音量', '关闭静音时生效', 0, 100, g_vol, s_vol, 15, step=5, suffix='%'),
+            Button('停止动态壁纸', '停掉 Wallpaper Engine 并恢复静态壁纸', '停止', self._stop_we),
+            sub='修改缩放、帧率或声音后会立即重启当前动态壁纸',
+            badges=lambda: [
+                '%s fps' % (B.we_pref('fps') or 30),
+                scale_labels.get(B.we_pref('scaling') or 'fill', '填充'),
+                '静音' if B.we_pref('silent') else ('音量 %d%%' % int(B.we_pref('volume') or 15)),
+            ],
+            open=False,
+        )
+
+        self.static_items = [
+            self.static_opts,
+            self.static_gallery_sec,
+            Group(self.filter_row, card=False),
+            Group(self.static_cards, card=False),
+        ]
+        self.we_items_ui = [
+            self.we_opts,
+            self.we_gallery_sec,
+            Group(self.filter_row, card=False),
+            Group(self.we_cards, card=False),
+        ]
+        super().__init__('壁纸', on_sync=self._sync_live)
+        self._apply_view()
+        threading.Thread(target=self._load_sources, daemon=True).start()
+
+    def _load_sources(self):
+        files = sorted([p for p in WALL_DIR.rglob('*') if p.suffix.lower() in IMG_EXT])[:1000] if WALL_DIR.exists() else []
+        we_items = B.we_list()
+        outs = S.outputs()
+
+        def done():
+            self.files = files
+            self.we_items = we_items
+            self.outs = outs
+            self.target_choice.options = self._target_opts()
+            self._rebuild_galleries()
+            self.app.request_draw()
+            return False
+        GLib.idle_add(done)
+
+    def _target_opts(self):
+        return [('', '全部屏幕（默认）')] + [
+            (o['name'], ('内置屏幕 · ' if o['name'].startswith('eDP') else '') + o['name']) for o in self.outs
+        ]
+
+    def _cur_static(self):
+        t = self.st['target']
         return (B.wall_get(t) or B.wall_get()) if t else B.wall_get()
 
-    def set_target(v):
-        state['target'] = v
-        state['cur'] = cur_wall()
-        app.request_draw()
+    def _thumb(self, path):
+        if not path:
+            return None
+        if path not in self.thumbs:
+            self.thumbs[path] = None
+            self.app.load_thumb(path, self.thumbs)
+        return self.thumbs[path]
+
+    def _hero_info(self):
+        we_id = self.st['we']
+        if we_id:
+            it = next((x for x in self.we_items if x['id'] == we_id), None)
+            title = it['title'] if it else ('动态壁纸 #%s' % we_id)
+            thumb = self._thumb(it['thumb']) if (it and it.get('thumb')) else None
+            sub = 'Wallpaper Engine · %s · %s fps' % ((it.get('type') or 'Scene') if it else '运行中', B.we_pref('fps') or 30)
+            acts = [('提取壁纸配色', self._extract_now, True), ('停止动态壁纸', self._stop_we, False)]
+            return dict(title=title, sub=sub, badge='动态播放中', is_we=True, surf=thumb, actions=acts)
+        p = self._cur_static()
+        title = Path(p).name if p else '尚未设置壁纸'
+        fit_name = {'cover': '裁剪铺满', 'contain': '完整适应', 'fill': '拉伸填充'}.get(B.ncfg_get('wallpaper.fit', 'cover'), '裁剪铺满')
+        sub = ('静态壁纸 · %s' % fit_name) + (' · 屏幕 %s' % self.st['target'] if self.st['target'] else '')
+        acts = [('提取壁纸配色', self._extract_now, True), ('随机换一张', self._nav('random'), False)]
+        return dict(title=title, sub=sub, badge='静态壁纸', is_we=False, surf=self._thumb(p), actions=acts)
+
+    def _sync_live(self):
+        self.st['we'] = B.we_current()
+        self.st['cur'] = self._cur_static()
+
+    def _set_mode(self, v):
+        self.open(v)
         return None
 
-    def getter(path):
-        def g():
-            if path not in thumbs:
-                thumbs[path] = None
-                app.load_thumb(path, thumbs)
-            return thumbs[path]
-        return g
+    def open(self, part):
+        self.part = 'we' if part == 'we' else 'static'
+        self.mode_seg.value = self.part
+        self.st['q'] = ''
+        self.filter_row.value = ''
+        self._rebuild_galleries()
+        self._apply_view()
+        self.app.request_draw()
 
-    def pick(key):
-        tgt = state['target']
+    def _apply_view(self):
+        head = [Group(self.hero, card=False), Group(self.mode_seg)]
+        self.items = head + (self.we_items_ui if self.part == 'we' else self.static_items)
+
+    def chapters(self):
+        return [
+            ('静态壁纸', self.static_items, lambda: self.open('static')),
+            ('动态壁纸', self.we_items_ui, lambda: self.open('we')),
+        ]
+
+    def _set_filter(self, v):
+        self.st['q'] = v
+        self._rebuild_galleries()
+        self.app.request_draw()
+
+    def _rebuild_galleries(self):
+        q = self.st['q'].strip().lower()
+        s_files = [p for p in self.files if not q or q in p.name.lower()]
+        self.static_cards.items = [(str(p), p.name, (lambda s=str(p): self._thumb(s))) for p in s_files]
+        self.static_gallery_sec.desc = '~/Pictures/wall · %d 张%s' % (len(s_files), ('（筛选自 %d 张）' % len(self.files)) if q else '')
+        w_items = [it for it in self.we_items if not q or q in (it['title'] + ' ' + (it.get('type') or '')).lower()]
+        self.we_cards.items = [(it['id'], '%s · %s' % (it['title'], it['type'] or '?'), (lambda t=it['thumb']: self._thumb(t))) for it in w_items]
+        self.we_gallery_sec.desc = '点一张立即切换 · 共 %d 个创意工坊壁纸' % len(w_items)
+
+    def _set_target(self, v):
+        self.st['target'] = v
+        self.st['cur'] = self._cur_static()
+        self.app.request_draw()
+        return None
+
+    def _pick_static(self, key):
+        tgt = self.st['target']
+        had_we = bool(self.st['we'])
 
         def work():
+            if had_we:
+                B.we_stop()
+                self.st['we'] = ''
             B.wall_set(key, tgt or None)
-            state['cur'] = key
-            app.request_draw()
+            self.st['cur'] = key
+            self.app.request_draw()
         threading.Thread(target=work, daemon=True).start()
-        state['cur'] = key
-        if state['we']:
-            app.toast('已保存静态壁纸（停止动态壁纸后可见）')
+        self.st['cur'] = key
+        if had_we:
+            self.app.toast('已停用动态壁纸并切换静态壁纸')
         else:
-            app.toast(('已为 %s 更换壁纸' % tgt) if tgt else '壁纸已更换')
+            self.app.toast(('已为 %s 更换壁纸' % tgt) if tgt else '壁纸已更换')
 
-    def nav(cmd):
+    def _nav(self, cmd):
         def go():
-            tgt = state['target']
+            tgt = self.st['target']
 
             def work():
-                state['cur'] = B.wall_step(cmd, tgt or None) or state['cur']
-                app.request_draw()
+                self.st['cur'] = B.wall_step(cmd, tgt or None) or self.st['cur']
+                self.app.request_draw()
             threading.Thread(target=work, daemon=True).start()
         return go
 
-    def clear_mon():
-        tgt = state['target']
+    def _clear_mon(self):
+        tgt = self.st['target']
         if not tgt:
             return
         B.wall_clear_monitor(tgt)
-        state['cur'] = cur_wall()
-        app.request_draw()
-        app.toast('%s 已改回跟随默认壁纸' % tgt)
+        self.st['cur'] = self._cur_static()
+        self.app.request_draw()
+        self.app.toast('%s 已改回跟随默认壁纸' % tgt)
 
-    def extract_now():
-        p = cur_wall()
-        if not p and not state['we']:
-            return app.toast('当前没有选中的壁纸')
-        app.toast('正在提取壁纸主色…')
-
-        def work():
-            hx = TE.extract_wallpaper_palette(None if state['we'] else p)
-            GLib.idle_add(app.toast, ('已生成壁纸色盘 %s' % hx.upper()) if hx else '提取失败')
-        threading.Thread(target=work, daemon=True).start()
-
-    cards = Cards([(str(p), p.name, getter(str(p))) for p in files], 3, pick, lambda: state['cur'])
-    slide_opts = [(0, '关闭'), (5, '每 5 分钟'), (10, '每 10 分钟'), (15, '每 15 分钟'), (30, '每 30 分钟'), (60, '每 1 小时'), (120, '每 2 小时')]
-    return Page('静态壁纸',
-        Group(Item('动态壁纸正在播放，静态壁纸当前被遮挡', '停止 Wallpaper Engine 后，下面选中的静态壁纸才会显示在桌面上', None,
-                   [('停止动态壁纸', stop_we, True), ('去动态壁纸', lambda: app.go('we'), False)])).when(lambda: state['we']),
-        Section('当前静态壁纸', '可为每块屏幕单独指定静态壁纸'),
-        Group(Choice('应用到屏幕', '多显示器时可按屏幕分别指定静态壁纸', targets, lambda: state['target'], set_target, ''),
-              Info(lambda: '当前：' + (state['cur'] or '未设置'), 44),
-              Button('下一张', None, '切换', nav('next')),
-              Button('上一张', None, '切换', nav('previous')),
-              Button('随机一张', None, '换一张', nav('random')),
-              Button('清除该屏独立壁纸', '恢复跟随默认壁纸', '跟随默认', clear_mon).when(lambda: bool(state['target'])),
-              Button('从当前壁纸取色', '立即生成匹配的深浅色盘', '提取配色', extract_now)),
-        Section('显示与幻灯片轮播', '控制壁纸缩放方式、切换淡入淡出和定时自动换图'),
-        Group(Seg('填充方式', None, [('cover', '裁剪铺满'), ('contain', '完整适应'), ('fill', '拉伸填充')], *C('wallpaper.fit', 'cover'), 'cover'),
-              Step('切换过渡时长', '0 ms 为瞬切', 0, 2500, *C('wallpaper.transition_ms', 900), 900, step=100, suffix=' ms'),
-              Choice('定时自动换壁纸', '从 ~/Pictures/wall 自动轮播', slide_opts, *C('wallpaper.slideshow_min', 0), 0),
-              Seg('轮播顺序', None, [('random', '随机'), ('next', '按顺序')], *C('wallpaper.slideshow_order', 'random'), 'random').when(lambda: (B.ncfg_get('wallpaper.slideshow_min', 0) or 0) > 0)),
-        Section('图库', '~/Pictures/wall · %d 张' % len(files)),
-        Group(cards, card=False),
-        on_sync=sync_we)
-
-
-def page_we(app):
-    items = B.we_list()
-    state = {'cur': B.we_current()}
-    thumbs = {}
-
-    def getter(path):
-        def g():
-            if not path:
-                return None
-            if path not in thumbs:
-                thumbs[path] = None
-                app.load_thumb(path, thumbs)
-            return thumbs[path]
-        return g
-
-    def pick(wid):
-        title = next((it['title'] for it in items if it['id'] == wid), wid)
-        state['cur'] = wid
-        app.toast('正在应用：%s' % title[:18])
+    def _pick_we(self, wid):
+        title = next((it['title'] for it in self.we_items if it['id'] == wid), wid)
+        self.st['we'] = wid
+        self.app.toast('正在应用动态壁纸：%s' % title[:18])
 
         def work():
             ok = B.we_apply(wid)
-            state['cur'] = B.we_current() if ok else state['cur']
-            GLib.idle_add(app.toast, '已应用' if ok else '应用失败，请看日志')
+            self.st['we'] = B.we_current() if ok else self.st['we']
+            GLib.idle_add(self.app.toast, '动态壁纸已生效' if ok else '应用失败，请看日志')
+            self.app.request_draw()
         threading.Thread(target=work, daemon=True).start()
 
-    def pref(key):
+    def _we_pref(self, key):
         def set_(v):
             B.we_pref_set(key, v)
             cur = B.we_current()
@@ -306,28 +406,28 @@ def page_we(app):
             return True
         return (lambda: B.we_pref(key)), set_
 
-    def stop():
+    def _stop_we(self):
         def work():
             B.we_stop()
-            state['cur'] = ''
-            GLib.idle_add(app.toast, '动态壁纸已停止（显示静态壁纸）')
+            self.st['we'] = ''
+            GLib.idle_add(self.app.toast, '已停止动态壁纸，恢复显示静态壁纸')
+            self.app.request_draw()
         threading.Thread(target=work, daemon=True).start()
 
-    g_scale, s_scale = pref('scaling')
-    g_fps, s_fps = pref('fps')
-    g_sil, s_sil = pref('silent')
-    g_vol, s_vol = pref('volume')
-    cards = Cards([(it['id'], '%s · %s' % (it['title'], it['type'] or '?'), getter(it['thumb'])) for it in items], 3, pick,
-                  lambda: state['cur'], labels=True)
-    return Page('动态壁纸',
-        Section('Wallpaper Engine', '点一张就切换；本机 %d 个创意工坊壁纸（eDP-1）' % len(items)),
-        Group(cards, card=False),
-        Section('播放', '修改后会立即重启当前壁纸'),
-        Group(Seg('缩放', None, [('fill', '填充'), ('fit', '适应'), ('stretch', '拉伸'), ('default', '默认')], g_scale, s_scale, 'fill'),
-              Seg('帧率上限', '越低越省电', [(15, '15'), (30, '30'), (60, '60')], g_fps, s_fps, 30),
-              Switch('静音', None, g_sil, s_sil, False),
-              Step('音量', '静音关闭时生效', 0, 100, g_vol, s_vol, 15, step=5, suffix='%'),
-              Button('停止动态壁纸', '回到静态壁纸', '停止', stop)))
+    def _extract_now(self):
+        p = self._cur_static()
+        if not p and not self.st['we']:
+            return self.app.toast('当前没有选中的壁纸')
+        self.app.toast('正在提取壁纸主色…')
+
+        def work():
+            hx = TE.extract_wallpaper_palette(None if self.st['we'] else p)
+            GLib.idle_add(self.app.toast, ('已生成壁纸色盘 %s' % hx.upper()) if hx else '提取失败')
+        threading.Thread(target=work, daemon=True).start()
+
+
+def page_wallpaper(app):
+    return WallpaperPage(app)
 
 
 def N(key):
@@ -346,13 +446,13 @@ def page_glass(app):
         Section('按应用单独设置', '单应用透明度、浮动、模糊与圆角已统一收口到「窗口规则」，避免规则冲突'),
         Group(Item('管理单应用规则', '当前已配置 %d 个应用规则；可给视频/修图软件单独设成不透明或禁模糊' % len(B.niri_rules()), None,
                    [('去窗口规则', lambda: app.go('rules'), True)], on_click=lambda: app.go('rules'))),
-        Section('透出来的地方', '窗口本身不透明时看不出区别'),
-        Group(Seg('后面的画面', '照原来：各应用按 niri 配置里写的来', [('keep', '照原来'), ('all', '都磨砂'), ('none', '都清楚')], *N('frost'), 'keep'),
-              Seg('终端后面的画面', 'Kitty / Alacritty / Foot / WezTerm / Ghostty 等终端可单独设', [('follow', '跟随上面'), ('blur', '磨砂'), ('clear', '清楚')], *N('term_frost'), 'follow'),
-              Step('磨砂有多柔', '越高越柔，越耗显卡', 1, 8, *N('passes'), 4).when(frosted),
-              Step('磨砂范围', None, 1, 20, *N('offset'), 5).when(frosted),
-              Step('颗粒', None, 0, 100, *N('noise'), 15, step=5, fmt=lambda v: '%.1f%%' % (v / 10)).when(frosted),
-              Step('鲜艳程度', None, 50, 250, *N('saturation'), 125, step=5, suffix='%').when(frosted)),
+        Section('窗口背景模糊（磨砂）', '窗口半透明时生效；全不透明时无可见变化'),
+        Group(Seg('全局背景模糊', '照原来：各应用按各自配置；都磨砂：全部半透明窗口启用毛玻璃', [('keep', '照原来'), ('all', '都磨砂'), ('none', '都清楚')], *N('frost'), 'keep'),
+              Seg('终端背景模糊', 'Kitty / Alacritty / Foot / WezTerm / Ghostty 等终端可单独设置', [('follow', '跟随上面'), ('blur', '磨砂'), ('clear', '清楚')], *N('term_frost'), 'follow'),
+              Step('模糊强度', '越高越柔和，越耗显卡', 1, 8, *N('passes'), 4).when(frosted),
+              Step('模糊半径', None, 1, 20, *N('offset'), 5).when(frosted),
+              Step('噪点颗粒', None, 0, 100, *N('noise'), 15, step=5, fmt=lambda v: '%.1f%%' % (v / 10)).when(frosted),
+              Step('背景饱和度', None, 50, 250, *N('saturation'), 125, step=5, suffix='%').when(frosted)),
         Group(Info('改动写进 niri/desk-appearance.kdl，niri 检查通过才生效，不通过会自动还原。', 44), card=False))
 
 
@@ -460,6 +560,9 @@ def page_switch(app):
         Group(Seg('样子', None, styles, mod_style_get, mod_style_set, 'panel'),
               Seg('显示哪些窗口', None, scopes, *C('switch.scope', 'all'), 'all').when(mod_ours),
               Button('看看效果', '方向键或鼠标选，回车切过去，Esc 关掉', '打开', lambda: start([str(here / 'bin/archipel-windows'), 'next', 'mod', 'stay'])).when(mod_ours)),
+        Section('切换器材质', '可单独为窗口切换器开启通透液态、纯色或 Material'),
+        Group(Seg('窗口切换器材质', '与「外观与主题 → 按区域单独设置材质」同步', TE.STYLE_CHOICES,
+                  lambda: TE.part_style_get('switch'), lambda v: TE.part_style_set('switch', v), 'auto')),
         Section('Alt + Tab（默认当前工作区）', '按住 Alt 点 Tab，样式与窗口范围独立于 Win + Tab；Alt + ` 切同程序窗口'),
         Group(Seg('样子', None, styles, alt_style_get, alt_style_set, 'panel'),
               Seg('显示哪些窗口', None, scopes, *C('switch.alt_scope', 'workspace'), 'workspace').when(alt_ours),
@@ -467,6 +570,39 @@ def page_switch(app):
 
 
 def page_motion(app):
+    min_state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'archipel/minimize-style'
+
+    def write_min_state(style=None, dur=None):
+        st = style if style is not None else B.ncfg_get('minimize.style', 'genie')
+        ms = dur if dur is not None else B.ncfg_get('minimize.duration', 420)
+        if st not in ('genie', 'scale', 'drop'):
+            st = 'genie'
+        ms = max(160, min(900, int(ms or 420)))
+        try:
+            min_state.parent.mkdir(parents=True, exist_ok=True)
+            tmp = min_state.with_suffix('.tmp')
+            tmp.write_text('%s\t%d\n' % (st, ms))
+            os.replace(tmp, min_state)
+        except OSError:
+            pass
+
+    def min_style_get():
+        v = B.ncfg_get('minimize.style', 'genie')
+        return v if v in ('genie', 'scale', 'drop') else 'genie'
+
+    def min_style_set(v):
+        ok = B.ncfg_set('minimize.style', v)
+        write_min_state(style=v)
+        return ok
+
+    def min_dur_get():
+        return max(200, min(700, int(B.ncfg_get('minimize.duration', 420) or 420)))
+
+    def min_dur_set(v):
+        ok = B.ncfg_set('minimize.duration', int(v))
+        write_min_state(dur=int(v))
+        return ok
+
     def force(title, sub, key):
         usual = B.WOBBLE_USUAL[key]
         return Step(title, sub, 0, 200, lambda: B.wobble_all()[key], lambda v: B.wobble_set(key, v), usual, step=10,
@@ -476,14 +612,21 @@ def page_motion(app):
         Group(*[] if (B.UMBRIEL or B.HYPRLAND) else [Seg('动画预设', '立即生效', [(k, B.ANIM_LABELS.get(k, k)) for k in B.niri_presets()] or [('', '（无预设）')],
                   lambda: B.niri_anim_get(), lambda v: B.niri_anim_set(v), '')],
               Step('整体速度', '100% 为预设原速，数值越大越慢', 25, 400, *N('slowdown'), 100, step=25, suffix='%')),
-        *[] if (B.UMBRIEL or B.HYPRLAND) else (Section('物理效果', '需要带物理效果的 niri；马上生效，拉到最左就是关'),
-        Group(Switch('物理效果', '关掉就和原来的 niri 一样；再打开时，下面的数值还在', B.wobble_on, B.wobble_switch, True),
-              force('拖动和改大小', '窗口像软布一样跟着手', 'drag'),
-              force('打开和关闭', '新窗口鼓出来，关掉的瘪下去', 'swell'),
-              force('并列和拆开', '窗口并进一列、再分出来时像果冻', 'jelly'),
-              force('上下切工作区', '窗口拉长一下再缩回来', 'stretch'),
-              force('相撞', '互换、撞到头时', 'bump'),
-              force('左右切换', '像一节节车厢，前后依次开动', 'train'))))
+        *[] if (B.UMBRIEL or B.HYPRLAND) else (
+            Section('最小化动画', 'Win + X 最小化与程序坞还原动效；无需重启 niri 立即生效'),
+            Group(Seg('最小化风格', '神奇吸入：流体通道 · 优雅缩放：弧线缩放 · 液态水滴：玻璃水滴',
+                      [('genie', '神奇吸入'), ('scale', '优雅缩放'), ('drop', '液态水滴')],
+                      min_style_get, min_style_set, 'genie'),
+                  Step('动画时长', '数值越大越从容柔和（默认 420 ms）', 200, 700, min_dur_get, min_dur_set, 420, step=20, suffix=' ms'),
+                  Switch('最小化时程序坞探头接住', '自动隐藏模式下，按下 Win + X 时程序坞短暂浮出接住窗口再收回', *C('dock.peek_on_minimize', True), True)),
+            Section('物理效果', '需要带物理效果的 niri；马上生效，拉到最左就是关'),
+            Group(Switch('物理效果', '关掉就和原来的 niri 一样；再打开时，下面的数值还在', B.wobble_on, B.wobble_switch, True),
+                  force('拖动和改大小', '窗口像软布一样跟着手', 'drag'),
+                  force('打开和关闭', '新窗口鼓出来，关掉的瘪下去', 'swell'),
+                  force('并列和拆开', '窗口并进一列、再分出来时像果冻', 'jelly'),
+                  force('上下切工作区', '窗口拉长一下再缩回来', 'stretch'),
+                  force('相撞', '互换、撞到头时', 'bump'),
+                  force('左右切换', '像一节节车厢，前后依次开动', 'train'))))
 
 
 FACES = [('capsules', '胶囊', '每样东西一个圆角小底'), ('words', '只有字', '粗体字和细线图标写在一块底上'),
@@ -524,41 +667,43 @@ def page_bar(app):
         return {'fused': 27, 'words': 22, 'stickers': 16}.get(f, 20)
     fused, drawn, capsules = face('fused'), face('fused', 'words', 'stickers'), face('capsules')
     smoky = lambda: face('words')() and ground() == 'glass'
-    return Page('样式与尺寸',
-        Section('样子', '下面只列出当前选中样式实际生效的调节项'),
+    return Page('样式与外观',
+        Section('顶栏样式', '下面只列出当前选中样式实际生效的调节项'),
         Group(BarCards(FACES, *C(b + 'face', 'capsules'), 'capsules'), card=False),
-        Section('顶栏深浅色', '可独立于系统与应用窗口设置当前顶栏明暗，无需切换全局主题').when(face('fused', 'capsules')),
-        Group(Seg('顶栏深浅', '跟随主题：随「外观与主题」自动切换；选深色或浅色则仅固定顶栏本身', [('auto', '跟随主题'), ('dark', '深色'), ('light', '浅色')], *C(b + 'tone', 'auto'), 'auto')).when(face('fused', 'capsules')),
+        Section('顶栏深浅与材质', '可独立于系统与应用窗口设置当前顶栏明暗和通透液态材质').when(face('fused', 'capsules', 'words')),
+        Group(Seg('顶栏深浅', '跟随主题：随「外观与主题 → 主题与风格」自动切换；选深色或浅色则仅固定顶栏本身', [('auto', '跟随主题'), ('dark', '深色'), ('light', '浅色')], *C(b + 'tone', 'auto'), 'auto').when(face('fused', 'capsules')),
+              Seg('顶栏材质', '可单独为顶栏开启通透液态、纯色或 Material（与主题页同步）', TE.STYLE_CHOICES,
+                  lambda: TE.part_style_get('bar'), lambda v: TE.part_style_set('bar', v), 'auto')).when(face('fused', 'capsules', 'words')),
         Section('尺寸与留白').when(drawn),
         Group(Step('整体缩放', '字、图标和玻璃一起缩放', 65, 130, *C(b + 'size', 100), 100, step=5, suffix='%'),
               Step('上下留白', '栏与屏幕顶边、与窗口之间的距离', 0, 12, air, lambda v: B.ncfg_set(b + 'air', v), 4, suffix=' px'),
               Step('左右边距', '栏最左/最右与屏幕边缘的间距', 0, 64, edge_pad, lambda v: B.ncfg_set(b + 'edge_padding', int(v)), 27, step=2, suffix=' px')).when(drawn),
-        Section('玻璃').when(fused),
-        Group(Step('圆角', '0 是方的', 0, 17, *C(b + 'round', 17), 17, suffix=' px'),
-              Step('两头的余地', '内容离玻璃边多远', 40, 200, *C(b + 'room', 100), 100, step=10, suffix='%'),
-              Step('各部分隔多开', None, 6, 48, *C(b + 'apart', 20), 20, step=2, suffix=' px')).when(fused),
-        Section('字').when(fused),
+        Section('连体玻璃细节').when(fused),
+        Group(Step('圆角大小', '0 为直角', 0, 17, *C(b + 'round', 17), 17, suffix=' px'),
+              Step('两端内边距', '内容离玻璃边缘的距离', 40, 200, *C(b + 'room', 100), 100, step=10, suffix='%'),
+              Step('组件间距', None, 6, 48, *C(b + 'apart', 20), 20, step=2, suffix=' px')).when(fused),
+        Section('字体').when(fused),
         Group(Choice('字体', None, fonts, *C(b + 'font', ''), ''),
-              Seg('粗细', None, [(True, '粗'), (False, '细')], *C(b + 'heavy', True), True)).when(fused),
-        Section('胶囊').when(capsules),
-        Group(Step('栏高 (thickness)', '默认 34 px', 24, 56, *C(b + 'thickness', 34), 34, step=2, suffix=' px'),
-              Switch('胶囊底', '每个组件带一个圆角底', *C(b + 'capsule', True), True),
+              Seg('字重', None, [(True, '粗体'), (False, '常规')], *C(b + 'heavy', True), True)).when(fused),
+        Section('胶囊细节').when(capsules),
+        Group(Step('顶栏高度', '默认 34 px', 24, 56, *C(b + 'thickness', 34), 34, step=2, suffix=' px'),
+              Switch('胶囊底背景', '每个组件带一个圆角底', *C(b + 'capsule', True), True),
               Step('胶囊底不透明度', None, 0, 100, *percent(b + 'capsule_opacity', .5), 50, step=5, suffix='%'),
               Step('胶囊圆角', None, 0, 20, *C(b + 'radius', 15), 15, suffix=' px'),
               Step('组件间距', None, 0, 30, *C(b + 'spacing', 6), 6, suffix=' px'),
               Step('两端留白', None, 0, 60, *C(b + 'padding', 14), 14, step=2, suffix=' px'),
-              Step('整条栏的底色', '0% 为完全透明', 0, 100, *percent(b + 'background_opacity', 0.0), 0, step=10, suffix='%')).when(capsules),
+              Step('整条栏背景不透明度', '0% 为完全透明', 0, 100, *percent(b + 'background_opacity', 0.0), 0, step=10, suffix='%')).when(capsules),
         Section('贴纸').when(face('stickers')),
         Group(Switch('小幽灵送歌', '换歌时它飞过去，把旧歌名撞掉，带来新的', *C(b + 'ghost', True), True),
               Switch('灯光一直亮着', '平时也有彩色的光；关掉就只在有事时亮', *C(b + 'lights', False), False)).when(face('stickers')),
-        Section('底').when(face('words')),
-        Group(Seg('字写在什么上', '玻璃：浮着的圆角长条，透出后面的壁纸', [('glass', '玻璃'), ('strip', '深色条'), ('none', '没有')], ground, set_ground, 'glass'),
-              Step('玻璃有多暗', '壁纸很亮、字看不清时调高', 0, 90, *percent(b + 'smoke', .3), 30, step=5, suffix='%').when(smoky)).when(face('words')),
-        Section('层级与独占空间', '对所有样式生效'),
-        Group(Seg('显示层级', 'overlay 盖在浮层上，bottom 贴近壁纸', [('top', '正常 (Top)'), ('overlay', '置顶 (Overlay)'), ('bottom', '底层 (Bottom)')], *C(b + 'layer', 'top'), 'top'),
-              Switch('独占留白 (reserve_space)', '关闭后窗口可以延伸到顶栏下方', *C(b + 'reserve_space', True), True)),
+        Section('文字栏底色').when(face('words')),
+        Group(Seg('底面材质', '玻璃：浮着的圆角长条，透出后面的壁纸', [('glass', '玻璃'), ('strip', '深色条'), ('none', '透明无底')], ground, set_ground, 'glass'),
+              Step('玻璃压暗程度', '壁纸很亮、字看不清时调高', 0, 90, *percent(b + 'smoke', .3), 30, step=5, suffix='%').when(smoky)).when(face('words')),
+        Section('层级与预留空间', '对所有顶栏样式生效'),
+        Group(Seg('显示层级', '置顶会盖住浮层，底层贴近壁纸', [('top', '正常 (Top)'), ('overlay', '置顶 (Overlay)'), ('bottom', '底层 (Bottom)')], *C(b + 'layer', 'top'), 'top'),
+              Switch('为顶栏预留屏幕空间', '关闭后窗口可以延伸到顶栏下方', *C(b + 'reserve_space', True), True)),
         Section('空白处滚轮'),
-        Group(Choice('在空白处滚滚轮', '各部分上面的滚轮在“各个部分”里单独设', WHEEL, *C(b + 'wheel', ''), ''),
+        Group(Choice('在空白处滚滚轮', '各组件上面的滚轮在「组件与排列」里单独设', WHEEL, *C(b + 'wheel', ''), ''),
               Text('自定义向上滚命令', '留空使用默认向左切列',
                    lambda: B.ncfg_get(b + 'scroll_up', '') if isinstance(B.ncfg_get(b + 'scroll_up', ''), str) else '',
                    lambda v: B.ncfg_set(b + 'scroll_up', v.strip() if v.strip() else ['niri', 'msg', 'action', 'focus-column-left']),
@@ -579,12 +724,12 @@ ACTIONS = [('', '原来的'), ('none', '什么都不做'), ('archipel launch', '
 
 
 class Parts(Page):
-    """The bar in small, and below it the settings of the part that is chosen there."""
+    """Sticky interactive bar map pinned at the top, and below it the scrollable settings of the chosen part."""
 
     def __init__(self, app):
         self.app, self.made, self.part = app, {}, ''
         self.map = BarMap(lambda: self.part, self.open)
-        super().__init__('各个部分')
+        super().__init__('组件与排列', pinned=[self.map])
         self.open(app.part or 'clock')
 
     def items_of(self, name):
@@ -596,7 +741,9 @@ class Parts(Page):
         if name not in B.part_names():
             name = 'clock'
         self.part = name
-        self.items = [Group(self.map, card=False), *self.items_of(name)]
+        self.target = 0.0
+        self.scroll.snap(0.0)
+        self.items = list(self.items_of(name))
         self.app.request_draw()
 
     def renew(self, name=None):
@@ -678,7 +825,7 @@ def part_items(app, name, page):
     elif name == 'bell':
         show = [Seg('有新通知时', None, [('number', '写几条'), ('dot', '一个蓝点'), ('none', '不提示')], *o('count', 'number'), 'number'),
                 Switch('没有新通知时收起来', '勿扰时仍然显示', *o('hide', False), False)]
-        isle = [Group(Item('通知弹出的样式和声音', '在“弹出与工具 → 通知”', None, [('去看看', lambda: app.go('noti'), False)], on_click=lambda: app.go('noti')))]
+        isle = [Group(Item('通知弹出的样式和声音', '在「桌面组件 → 通知」', None, [('去看看', lambda: app.go('noti'), False)], on_click=lambda: app.go('noti')))]
     elif name == 'status':
         show = [Switch(t, None, *o(k, True), True) for k, t in (('bluetooth', '蓝牙'), ('wifi', 'Wi-Fi'), ('volume', '音量'), ('brightness', '亮度'))] + [
             Switch('一直写出音量数字', None, *o('number', False), False), Switch('调节时旁边出现长条', None, *o('bars', True), True)]
@@ -699,7 +846,10 @@ def part_items(app, name, page):
     elif own:
         isle = [Section('内容'), Group(*custom_rows(app, name, page))]
     if show:
-        out += [Section('栏上显示什么').when(fused), Group(*show).when(fused)]
+        out += [Section('栏上显示内容', '适用于「连体玻璃」顶栏样式').when(fused),
+                Group(*show).when(fused),
+                Group(Item('该组件有更多栏上显示选项', '仅在「连体玻璃」样式下生效；切换样式后即可调节', None,
+                           [('切换样式', lambda: app.go('bar'), False)], on_click=lambda: app.go('bar'))).when(lambda: not fused())]
     out += list(isle.some.all) if isinstance(isle, Page) else isle
     if not own:
         clicks = [r for key, t, sub in (('do_left', '左键', None), ('do_right', '右键', None), ('do_middle', '中键', None)) for r in click_row(name, key, t, sub)]
@@ -814,6 +964,8 @@ def page_launcher(app):
     return Page('启动器',
         Section('启动器', '搜应用、窗口、文件、设置和操作；中文名可以用拼音或首字母，也能直接算数'),
         Group(Switch('在后台等着', '关掉后第一次按快捷键要多等一会儿，也不再记录剪贴板', *c('launcher.enabled', True), True),
+              Seg('启动器材质', '可单独为启动器开启通透液态、纯色或 Material', TE.STYLE_CHOICES,
+                  lambda: TE.part_style_get('launcher'), lambda v: TE.part_style_set('launcher', v), 'auto'),
               Seg('位置', None, [('upper', '靠上'), ('middle', '居中')], *c('launcher.position', 'upper'), 'upper'),
               Seg('刚打开时', '只有输入框时，按 ↓ 展开常用应用', [('plain', '只有输入框'), ('full', '带常用应用')], *c('launcher.start', 'plain'), 'plain'),
               Switch('结果里带上文件', '关掉后仍可用 . 开头专门搜文件', *c('launcher.files', True), True),
@@ -890,10 +1042,13 @@ def page_dock(app):
     return Page('程序坞与 OSD',
         Section('程序坞', '屏幕下沿的程序图标；开启后可展开外观、动画与固定应用管理'),
         Group(Switch('打开程序坞', None, *C('dock.enabled', False), False),
+              Seg('程序坞材质', '可单独为程序坞开启通透液态、纯色或 Material', TE.STYLE_CHOICES,
+                  lambda: TE.part_style_get('dock'), lambda v: TE.part_style_set('dock', v), 'auto').when(dock_on),
               Seg('什么时候出现', None, [('auto', '鼠标碰到下沿'), ('always', '一直在')], *C('dock.mode', 'auto'), 'auto').when(dock_on),
+              Switch('空白工作区时自动显示', '关闭后空白工作区也会自动隐藏，仅鼠标碰到屏幕下沿时浮出', *C('dock.show_empty', True), True).when(lambda: dock_on() and B.ncfg_get('dock.mode', 'auto') == 'auto'),
+              Switch('空白工作区时自动隐藏', '开启后切到空白工作区会自动收起程序坞，移到下沿可再呼出', *C('dock.hide_empty', False), False).when(lambda: dock_on() and B.ncfg_get('dock.mode', 'auto') == 'always'),
               Switch('为程序坞预留底部空间', '开启后平铺窗口会避开程序坞；关闭则浮在窗口上方不占空间', *C('dock.reserve', True), True).when(lambda: dock_on() and B.ncfg_get('dock.mode', 'auto') == 'always'),
               Seg('显示哪些程序', '固定在程序坞的图标一直都在', [('all', '全部'), ('workspace', '当前工作区')], *C('dock.scope', 'all'), 'all').when(dock_on),
-              Switch('空工作区自动显示', '自动隐藏模式下，当前工作区没有窗口时自动浮出', *C('dock.show_empty', True), True).when(lambda: dock_on() and B.ncfg_get('dock.mode', 'auto') == 'auto'),
               Step('图标大小', None, 28, 80, *C('dock.size', 46), 46, step=2, suffix=' px').when(dock_on),
               Step('图标间距', None, 4, 28, *C('dock.gap', 10), 10, step=2, suffix=' px').when(dock_on),
               Step('悬停放大强度', '0% 为不放大', 0, 80, *C('dock.grow', 42), 42, step=6, suffix='%').when(dock_on),
@@ -902,6 +1057,8 @@ def page_dock(app):
         pinned_g.when(dock_on),
         Section('音量和亮度弹窗 (OSD)', '按快捷键调节音量或亮度时弹出'),
         Group(Switch('开启 OSD 弹窗', None, *C('osd.enabled', True), True),
+              Seg('弹窗材质', '可单独为音量/亮度弹窗开启通透液态、纯色或 Material', TE.STYLE_CHOICES,
+                  lambda: TE.part_style_get('osd'), lambda v: TE.part_style_set('osd', v), 'auto').when(osd_on),
               Seg('位置', None, [('bottom', '下面'), ('top', '上面')], *C('osd.position', 'bottom'), 'bottom').when(osd_on),
               Step('显示时长', None, 5, 50, lambda: round(float(B.ncfg_get('osd.seconds', 1.4)) * 10),
                    lambda v: B.ncfg_set('osd.seconds', round(v / 10.0, 1)), 14, step=2, fmt=lambda v: '%.1f 秒' % (v / 10)).when(osd_on),
@@ -959,56 +1116,11 @@ def page_media(app):
               Step('频谱条数', None, 8, 64, lambda: get('audio_spectrum_bands', 20), lambda v: set_('audio_spectrum_bands', v), 20, step=2).when(face('capsules'))))
 
 
-STYLE_FILE = Path.home() / '.local/state/desk-style/style.json'
-
-
-ACCENTS = [('auto', None), ('#3584E4', (.21, .52, .89)), ('#8B5CF6', (.55, .36, .96)), ('#E66AA3', (.9, .42, .64)),
-           ('#E5484D', (.9, .28, .3)), ('#F08C3A', (.94, .55, .23)), ('#2EB67D', (.18, .71, .49)), ('#1FA8A8', (.12, .66, .66))]
+STYLE_FILE = TE.STYLE_FILE
 
 
 def page_style(app):
-    def get_accent():
-        v = TE.custom_color_get('accent', '')
-        if v:
-            return v.upper()
-        st_a = B.json_get(STYLE_FILE, 'accent', 'auto')
-        return st_a.upper() if isinstance(st_a, str) and st_a.startswith('#') else 'auto'
-
-    def set_accent(v):
-        ok = TE.custom_color_set('accent', '' if v == 'auto' else v)
-        app.request_draw()
-        return ok
-
-    def set_style(v):
-        ok = B.json_set(STYLE_FILE, 'style', v)
-        B.ncfg_set('bar.default.capsule_opacity', .5 if v == 'liquid' else 1.0)
-        return ok
-
-    def set_window(v):
-        ok = B.ncfg_set('settings.window', v)
-        if ok:
-            GLib.timeout_add(450, app.reopen)
-        return ok
-
-    return Page('整体风格',
-        Section('桌面的样子', '顶栏与画框随时切换，快捷键保持不变'),
-        Group(Seg('布局', '画框：隐藏顶栏，屏幕边缘亮起一圈细光，各组件从边缘弹出', [('bar', '顶栏'), ('frame', '画框')],
-                  lambda: 'frame' if B.ncfg_get('frame.enabled', False) else 'bar', lambda v: B.ncfg_set('frame.enabled', v == 'frame'), 'bar')),
-        Section('材质风格', '所有的岛和面板一起切换，约 1 秒内生效'),
-        Group(StyleCards([('black', '黑色岛', '纯黑底，干净利落，任何壁纸上都清楚'),
-                          ('liquid', '通透液态', '背景清楚透出，边缘像厚玻璃一样折射；按钮是实心的'),
-                          ('material', 'Material', '谷歌的风格：整套颜色从强调色里生成，底色实心，按钮带色调')],
-                         lambda: B.json_get(STYLE_FILE, 'style', 'black'), set_style, 'black'), card=False),
-        Group(Step('折射强度', '通透液态的边缘把画面弯进来多少；太大时边上会出现倒影', 0, 250, lambda: B.json_get(STYLE_FILE, 'bend', 100),
-                   lambda v: B.json_set(STYLE_FILE, 'bend', v), 100, step=10, suffix='%').when(styled('liquid')),
-              Switch('深色时使用纯黑 (OLED)', '关掉则显示当前色盘的深灰/彩色底面', *C('theme.pure_black_dark', True), True).when(styled('black', 'liquid'))),
-        Section('快捷强调色', '与「主题与色盘」共享同一套强调色，不再冲突覆盖'),
-        Group(Swatches('强调色', '第一个是跟随当前色盘', ACCENTS, get_accent, set_accent, 'auto'),
-              Item('深浅模式、色盘库、壁纸取色与完整 HEX 色板', '统一在「外观与主题 → 主题与色盘」中配置', None,
-                   [('去配置', lambda: app.go('theme'), True)], on_click=lambda: app.go('theme'))),
-        Section('桌面设置窗口', '切换后会自动重新打开并停在这一页'),
-        Group(Switch('作为普通窗口打开', '像其他软件一样进工作区，可平铺和调整大小；跟随系统深浅色', lambda: B.ncfg_get('settings.window', False), set_window, False)),
-        Group(Info('“通透液态”背后的画面是实时的，录屏与共享屏幕中看不到岛，archipel 自带截图可以拍到。', 52), card=False))
+    return CP.page_theme(app)
 
 
 TRAY = Path.home() / '.local/state/tray-island'
@@ -1095,15 +1207,14 @@ def page_grok(app):
 
 CATEGORIES = [
     ('home', '首页', 'home', [('home', '首页', SP.page_home)]),
-    ('look', '外观与主题', 'palette', [('theme', '主题与色盘', CP.page_theme), ('style', '整体风格', page_style), ('wallpaper', '静态壁纸', page_wallpaper), ('we', '动态壁纸', page_we)]),
-    ('bar', '顶栏', 'bar', [('parts', '各个部分', Parts), ('bar', '样式与尺寸', page_bar), ('monitors', '多屏布局', CP.page_monitors), ('custom', '自定义组件', page_custom)]),
-    ('win', '窗口与工作区', 'window', [('glass', '透明与模糊', page_glass), ('niri', '边框与间距', page_niri), ('rules', '窗口规则', CP.page_rules), ('columns', '排列与鼠标', page_columns), *([] if B.UMBRIEL else [('switch', '切换窗口', page_switch)]), ('motion', '动画与手感', page_motion)]),
+    ('look', '外观与壁纸', 'palette', [('theme', '主题与风格', CP.page_theme), ('wallpaper', '壁纸', page_wallpaper)]),
+    ('bar', '顶栏', 'bar', [('parts', '组件与排列', Parts), ('bar', '样式与外观', page_bar), ('monitors', '多屏布局', CP.page_monitors), ('custom', '自定义组件', page_custom)]),
+    ('win', '窗口与工作区', 'window', [('glass', '透明与模糊', page_glass), ('niri', '边框与间距', page_niri), ('rules', '窗口规则', CP.page_rules), *([] if B.UMBRIEL else [('switch', '切换窗口', page_switch)]), ('columns', '排列与鼠标', page_columns), ('motion', '动画与手感', page_motion)]),
     ('desktop', '桌面组件', 'grid', [('noti', '通知', page_notifications), ('dock', '程序坞与 OSD', page_dock), ('launcher', '启动器', page_launcher), ('lock', '锁屏', CP.page_lock), ('tools', '截图、录屏与 AI', page_tools)]),
     ('net', '网络与蓝牙', 'wifi', [('wifi', 'Wi‑Fi 与网络', SP.page_wifi), ('bt', '蓝牙', SP.page_bt)]),
     ('av', '声音与显示', 'speaker', [('sound', '声音', SP.page_sound), ('display', '显示与夜间模式', SP.page_display)]),
     ('dev', '输入与电源', 'keyboard', [('input', '键盘与触控板', SP.page_input), ('shortcuts', '快捷键', CP.page_shortcuts), ('power', '电源与电池', SP.page_power)]),
-    ('sys', '系统与方案', 'layers', [('presets', '方案与备份', CP.page_presets), ('services', '服务与状态', CP.page_services), ('datetime', '日期、语言与天气', SP.page_datetime),
-                                    ('defaults', '默认应用', SP.page_defaults), ('startup', '开机启动', SP.page_startup), ('more', '关于与更多', SP.page_more)]),
+    ('sys', '系统与方案', 'layers', [('presets', '方案与备份', CP.page_presets), ('services', '服务与状态', CP.page_services), ('datetime', '日期、语言与天气', SP.page_datetime), ('defaults', '默认应用', SP.page_defaults), ('startup', '开机启动', SP.page_startup), ('more', '关于与更多', SP.page_more)]),
 ]
 # names that pages had in former times, and the parts of the bar: `archipel settings clock` opens the page of the parts with the clock
 ALIASES = {
@@ -1116,6 +1227,8 @@ ALIASES = {
     'status': ('parts', 'status', '状态图标'),
     'battery': ('parts', 'battery', '栏上的电量'),
     'grok': ('parts', 'grok', 'Grok Bot'),
+    'style': ('theme', ''),
+    'we': ('wallpaper', 'we'),
     'extras': ('tools', ''),
     'shot': ('tools', ''),
     'ai': ('tools', ''),

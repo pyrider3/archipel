@@ -44,7 +44,7 @@ class Card:
                 border: 1px solid transparent; outline: none; box-shadow: none; }
             .pw.dark { background: rgba(60,60,64,.94); color: #fff; caret-color: #fff; }
             .pw { transition: background-color 450ms, color 450ms; }
-            .pw.light { background: rgba(255,255,255,.82); color: #17171c; caret-color: #17171c; }
+            .pw.light { background: rgba(255,255,255,.86); border-color: rgba(0,0,0,.12); color: #17171c; caret-color: #17171c; }
             .pw.dark:focus-within, .pw.light:focus-within { border-color: #3584e4; }
             .pw.bad.dark, .pw.bad.light { border-color: #ff5c61; }''')
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_USER)
@@ -249,7 +249,7 @@ class Card:
 
     @staticmethod
     def light():
-        return gfx.style() == 'liquid' and gfx._liq['src'] is not None and bool(gfx._liq['light'])
+        return gfx.is_light()
 
     def draw(self, _a, cr, _w, _h):
         if self.req is None and not self.closing:

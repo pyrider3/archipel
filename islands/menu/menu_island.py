@@ -380,7 +380,7 @@ class Menu:
     # ----------------------------------------------------------------- drawing
     @staticmethod
     def light():
-        return gfx.style() == 'liquid' and gfx._liq['src'] is not None and bool(gfx._liq['light'])
+        return gfx.is_light()
 
     def draw(self, _a, cr, _w, _h):
         try:
@@ -487,7 +487,7 @@ class Menu:
         cairo.Context.set_source_rgba(cr, *fill)
         cairo.Context.fill(cr)
         self.icon(cr, i.d.get('icon'), i.w / 2, 27, 21, ink)
-        dark = (cr.ink(4, 60, i.w - 8, 16), cr.level)[1] if isinstance(cr, gfx.Skin) else 0.0
+        dark = (cr.ink(4, 60, i.w - 8, 16), cr.level)[1] if isinstance(cr, gfx.Skin) else gfx.shade()
         self.words(cr, i, 12, 2, 60, i.w - 4, mix((1, 1, 1), INK, dark), .5)
 
     def chip(self, cr, i, txt):

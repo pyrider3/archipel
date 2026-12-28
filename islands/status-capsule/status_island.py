@@ -1112,6 +1112,7 @@ class StatusIsland:
             window.si-island { background: transparent; } window.si-catcher { background: rgba(0,0,0,.004); }
             entry.si-entry { background: #17181d; color: #f2f2f5; border: 1px solid #3a3d48; border-radius: 14px;
                              padding: 6px 12px; min-height: 22px; font-size: 13px; }
+            entry.si-entry.light { background: #eef0f4; color: #17171c; caret-color: #17171c; border-color: rgba(0,0,0,.15); }
             entry.si-entry:focus { border-color: #3584e4; }
         """)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -1199,6 +1200,7 @@ class StatusIsland:
             self.entry.set_margin_start(int(bx + x * UI - self.L))
             self.entry.set_margin_top(int(by + y * UI))
             self.entry.set_size_request(int(w * UI), int(h * UI))
+            (self.entry.add_css_class if gfx.is_light() else self.entry.remove_css_class)('light')
             if not self.entry.get_visible():
                 self.entry.set_text('')
                 self.entry.set_visible(True)

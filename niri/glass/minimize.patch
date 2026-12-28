@@ -1,0 +1,1947 @@
+diff --git a/niri-config/src/binds.rs b/niri-config/src/binds.rs
+index bead904d..49911f75 100644
+--- a/niri-config/src/binds.rs
++++ b/niri-config/src/binds.rs
+@@ -528,6 +528,15 @@ pub enum Action {
+     MoveWindowToTiling,
+     #[knuffel(skip)]
+     MoveWindowToTilingById(u64),
++    MinimizeWindow,
++    #[knuffel(skip)]
++    MinimizeWindowById(u64),
++    UnminimizeWindow,
++    #[knuffel(skip)]
++    UnminimizeWindowById(u64),
++    ToggleWindowMinimized,
++    #[knuffel(skip)]
++    ToggleWindowMinimizedById(u64),
+     FocusFloating,
+     FocusTiling,
+     SwitchFocusBetweenFloatingAndTiling,
+@@ -944,6 +953,14 @@ impl From<niri_ipc::Action> for Action {
+             niri_ipc::Action::MoveWindowToTiling { id: Some(id) } => {
+                 Self::MoveWindowToTilingById(id)
+             }
++            niri_ipc::Action::MinimizeWindow { id: None } => Self::MinimizeWindow,
++            niri_ipc::Action::MinimizeWindow { id: Some(id) } => Self::MinimizeWindowById(id),
++            niri_ipc::Action::UnminimizeWindow { id: None } => Self::UnminimizeWindow,
++            niri_ipc::Action::UnminimizeWindow { id: Some(id) } => Self::UnminimizeWindowById(id),
++            niri_ipc::Action::ToggleWindowMinimized { id: None } => Self::ToggleWindowMinimized,
++            niri_ipc::Action::ToggleWindowMinimized { id: Some(id) } => {
++                Self::ToggleWindowMinimizedById(id)
++            }
+             niri_ipc::Action::FocusFloating {} => Self::FocusFloating,
+             niri_ipc::Action::FocusTiling {} => Self::FocusTiling,
+             niri_ipc::Action::SwitchFocusBetweenFloatingAndTiling {} => {
+diff --git a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
+index b46e2836..09a1c482 100644
+--- a/niri-ipc/src/lib.rs
++++ b/niri-ipc/src/lib.rs
+@@ -1120,6 +1120,30 @@ pub enum Action {
+         #[cfg_attr(feature = "clap", arg(long))]
+         id: Option<u64>,
+     },
++    /// Minimize the focused window (or a window by id).
++    MinimizeWindow {
++        /// Id of the window to minimize.
++        ///
++        /// If `None`, uses the focused window.
++        #[cfg_attr(feature = "clap", arg(long))]
++        id: Option<u64>,
++    },
++    /// Restore a minimized window (or the most recently minimized window if no id is given).
++    UnminimizeWindow {
++        /// Id of the minimized window to restore.
++        ///
++        /// If `None`, restores the most recently minimized window.
++        #[cfg_attr(feature = "clap", arg(long))]
++        id: Option<u64>,
++    },
++    /// Toggle minimized state for a window.
++    ToggleWindowMinimized {
++        /// Id of the window to toggle.
++        ///
++        /// If `None`, minimizes the focused window, or restores the most recently minimized window if none is focused.
++        #[cfg_attr(feature = "clap", arg(long))]
++        id: Option<u64>,
++    },
+     /// Switches focus to the floating layout.
+     FocusFloating {},
+     /// Switches focus to the tiling layout.
+@@ -1679,6 +1703,9 @@ pub struct Window {
+     pub is_floating: bool,
+     /// Whether this window requests your attention.
+     pub is_urgent: bool,
++    /// Whether this window is currently minimized.
++    #[serde(default)]
++    pub is_minimized: bool,
+     /// Position- and size-related properties of the window.
+     pub layout: WindowLayout,
+     /// Timestamp when the window was most recently focused.
+diff --git a/src/handlers/compositor.rs b/src/handlers/compositor.rs
+index 379e824a..fa8df6d7 100644
+--- a/src/handlers/compositor.rs
++++ b/src/handlers/compositor.rs
+@@ -367,6 +367,28 @@ impl CompositorHandler for State {
+                 return;
+             }
+ 
++            // Commit on a minimized toplevel root surface.
++            if let Some(pos) = self
++                .niri
++                .minimized_windows
++                .iter()
++                .position(|mw| mw.mapped.toplevel().wl_surface() == surface)
++            {
++                let is_mapped = is_mapped(surface);
++                let window = self.niri.minimized_windows[pos].mapped.window.clone();
++                window.on_commit();
++                if !is_mapped {
++                    let mw = self.niri.minimized_windows.remove(pos);
++                    self.niri
++                        .stop_casts_for_target(CastTarget::Window { id: mw.mapped.id().get() });
++                    self.add_default_dmabuf_pre_commit_hook(surface);
++                    let unmapped = Unmapped::new(window);
++                    self.niri.unmapped_windows.insert(surface.clone(), unmapped);
++                    self.niri.queue_redraw_all();
++                }
++                return;
++            }
++
+             // This is a commit of a non-toplevel root.
+ 
+             // This might be a popup.
+@@ -398,6 +420,17 @@ impl CompositorHandler for State {
+             return;
+         }
+ 
++        // Subsurface commit belonging to a minimized window.
++        if let Some(mw) = self
++            .niri
++            .minimized_windows
++            .iter()
++            .find(|mw| mw.mapped.toplevel().wl_surface() == &root_surface)
++        {
++            mw.mapped.window.on_commit();
++            return;
++        }
++
+         // This might be a popup unsync subsurface.
+         if let Some(popup) = self.niri.popups.find_popup(&root_surface) {
+             if let Some(output) = self.output_for_popup(&popup) {
+diff --git a/src/handlers/mod.rs b/src/handlers/mod.rs
+index 4e960f5f..cebc56b9 100644
+--- a/src/handlers/mod.rs
++++ b/src/handlers/mod.rs
+@@ -702,12 +702,46 @@ impl ForeignToplevelHandler for State {
+             self.niri.layout.activate_window(&window);
+             self.niri.layer_shell_on_demand_focus = None;
+             self.niri.queue_redraw_all();
++        } else if let Some(id) = self
++            .niri
++            .minimized_windows
++            .iter()
++            .find(|mw| mw.mapped.toplevel().wl_surface() == &wl_surface)
++            .map(|mw| mw.mapped.id())
++        {
++            self.unminimize_window(Some(id));
+         }
+     }
+ 
+     fn close(&mut self, wl_surface: WlSurface) {
+         if let Some((mapped, _)) = self.niri.layout.find_window_and_output(&wl_surface) {
+             mapped.toplevel().send_close();
++        } else if let Some(mw) = self
++            .niri
++            .minimized_windows
++            .iter()
++            .find(|mw| mw.mapped.toplevel().wl_surface() == &wl_surface)
++        {
++            mw.mapped.toplevel().send_close();
++        }
++    }
++
++    fn set_minimized(&mut self, wl_surface: WlSurface) {
++        if let Some((mapped, _)) = self.niri.layout.find_window_and_output(&wl_surface) {
++            let id = mapped.id();
++            self.minimize_window(Some(id));
++        }
++    }
++
++    fn unset_minimized(&mut self, wl_surface: WlSurface) {
++        if let Some(id) = self
++            .niri
++            .minimized_windows
++            .iter()
++            .find(|mw| mw.mapped.toplevel().wl_surface() == &wl_surface)
++            .map(|mw| mw.mapped.id())
++        {
++            self.unminimize_window(Some(id));
+         }
+     }
+ 
+@@ -997,6 +1031,16 @@ impl XdgActivationHandler for State {
+                         }
+                     }
+                 }
++            } else if let Some(id) = self
++                .niri
++                .minimized_windows
++                .iter()
++                .find(|mw| mw.mapped.toplevel().wl_surface() == &surface)
++                .map(|mw| mw.mapped.id())
++            {
++                if token_data.user_data.get::<UrgentOnlyMarker>().is_none() {
++                    self.unminimize_window(Some(id));
++                }
+             } else if let Some(unmapped) = self.niri.unmapped_windows.get_mut(&surface) {
+                 unmapped.activation_token_data = Some(token_data);
+             }
+diff --git a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
+index d553e3b0..7a189732 100644
+--- a/src/handlers/xdg_shell.rs
++++ b/src/handlers/xdg_shell.rs
+@@ -470,6 +470,17 @@ impl XdgShellHandler for State {
+         });
+     }
+ 
++    fn minimize_request(&mut self, surface: ToplevelSurface) {
++        if let Some((mapped, _)) = self
++            .niri
++            .layout
++            .find_window_and_output(surface.wl_surface())
++        {
++            let id = mapped.id();
++            self.minimize_window(Some(id));
++        }
++    }
++
+     fn maximize_request(&mut self, toplevel: ToplevelSurface) {
+         if let Some((mapped, _)) = self
+             .niri
+@@ -892,6 +903,19 @@ impl XdgShellHandler for State {
+             return;
+         }
+ 
++        if let Some(pos) = self
++            .niri
++            .minimized_windows
++            .iter()
++            .position(|mw| mw.mapped.toplevel().wl_surface() == surface.wl_surface())
++        {
++            let mw = self.niri.minimized_windows.remove(pos);
++            self.niri
++                .stop_casts_for_target(CastTarget::Window { id: mw.mapped.id().get() });
++            self.niri.queue_redraw_all();
++            return;
++        }
++
+         let win_out = self
+             .niri
+             .layout
+@@ -1543,6 +1567,14 @@ pub fn add_mapped_toplevel_pre_commit_hook(toplevel: &ToplevelSurface) -> HookId
+             trace_span!("toplevel pre-commit", surface = %surface.id(), serial = Empty).entered();
+ 
+         let Some((mapped, output)) = state.niri.layout.find_window_and_output_mut(surface) else {
++            if state
++                .niri
++                .minimized_windows
++                .iter()
++                .any(|mw| mw.mapped.toplevel().wl_surface() == surface)
++            {
++                return;
++            }
+             error!("pre-commit hook for mapped surfaces must be removed upon unmapping");
+             return;
+         };
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index f7660b68..f18264cf 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -1146,6 +1146,13 @@ impl State {
+                 let id = MappedId::specific(id);
+                 if let Some((mapped, _)) = self.niri.find_mapped_output_by_id(id) {
+                     mapped.toplevel().send_close();
++                } else if let Some(mw) = self
++                    .niri
++                    .minimized_windows
++                    .iter()
++                    .find(|mw| mw.mapped.id() == id)
++                {
++                    mw.mapped.toplevel().send_close();
+                 }
+             }
+             Action::FullscreenWindow => {
+@@ -1280,6 +1287,8 @@ impl State {
+                 let id = MappedId::specific(id);
+                 if let Some(window) = self.niri.find_window_by_id(id) {
+                     self.focus_window(&window);
++                } else {
++                    self.unminimize_window(Some(id));
+                 }
+             }
+             Action::FocusWindowInColumn(index) => {
+@@ -2673,6 +2682,24 @@ impl State {
+                     self.niri.queue_redraw_all();
+                 }
+             }
++            Action::MinimizeWindow => {
++                self.minimize_window(None);
++            }
++            Action::MinimizeWindowById(id) => {
++                self.minimize_window(Some(MappedId::specific(id)));
++            }
++            Action::UnminimizeWindow => {
++                self.unminimize_window(None);
++            }
++            Action::UnminimizeWindowById(id) => {
++                self.unminimize_window(Some(MappedId::specific(id)));
++            }
++            Action::ToggleWindowMinimized => {
++                self.toggle_window_minimized(None);
++            }
++            Action::ToggleWindowMinimizedById(id) => {
++                self.toggle_window_minimized(Some(MappedId::specific(id)));
++            }
+             Action::FocusFloating => {
+                 self.niri.layout.focus_floating();
+                 self.maybe_warp_cursor_to_focus();
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index fa80d433..8579c633 100644
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -521,6 +521,8 @@ fn make_ipc_window(
+     mapped: &Mapped,
+     workspace_id: Option<WorkspaceId>,
+     layout: WindowLayout,
++    is_minimized: bool,
++    is_floating: bool,
+ ) -> niri_ipc::Window {
+     with_toplevel_role(mapped.toplevel(), |role| niri_ipc::Window {
+         id: mapped.id().get(),
+@@ -528,9 +530,10 @@ fn make_ipc_window(
+         app_id: role.app_id.clone(),
+         pid: mapped.credentials().map(|c| c.pid),
+         workspace_id: workspace_id.map(|id| id.get()),
+-        is_focused: mapped.is_focused(),
+-        is_floating: mapped.is_floating(),
++        is_focused: !is_minimized && mapped.is_focused(),
++        is_floating,
+         is_urgent: mapped.is_urgent(),
++        is_minimized,
+         layout,
+         focus_timestamp: mapped.get_focus_timestamp().map(Timestamp::from),
+     })
+@@ -717,21 +720,22 @@ impl State {
+             }
+ 
+             let Some(ipc_win) = state.windows.get(&id) else {
+-                let window = make_ipc_window(mapped, ws_id, window_layout);
++                let window = make_ipc_window(mapped, ws_id, window_layout, false, mapped.is_floating());
+                 events.push(Event::WindowOpenedOrChanged { window });
+                 return;
+             };
+ 
+             let workspace_id = ws_id.map(|id| id.get());
+-            let mut changed =
+-                ipc_win.workspace_id != workspace_id || ipc_win.is_floating != mapped.is_floating();
++            let mut changed = ipc_win.workspace_id != workspace_id
++                || ipc_win.is_floating != mapped.is_floating()
++                || ipc_win.is_minimized;
+ 
+             changed |= with_toplevel_role(mapped.toplevel(), |role| {
+                 ipc_win.title != role.title || ipc_win.app_id != role.app_id
+             });
+ 
+             if changed {
+-                let window = make_ipc_window(mapped, ws_id, window_layout);
++                let window = make_ipc_window(mapped, ws_id, window_layout, false, mapped.is_floating());
+                 events.push(Event::WindowOpenedOrChanged { window });
+                 return;
+             }
+@@ -758,6 +762,42 @@ impl State {
+             }
+         });
+ 
++        for mw in &self.niri.minimized_windows {
++            let mapped = &mw.mapped;
++            let id = mapped.id().get();
++            seen.insert(id);
++
++            let win_size = crate::layout::LayoutElement::size(mapped);
++            let min_layout = WindowLayout {
++                pos_in_scrolling_layout: None,
++                tile_size: (win_size.w as f64, win_size.h as f64),
++                window_size: (win_size.w, win_size.h),
++                tile_pos_in_workspace_view: None,
++                window_offset_in_tile: (0., 0.),
++            };
++
++            let Some(ipc_win) = state.windows.get(&id) else {
++                let window = make_ipc_window(mapped, mw.workspace_id, min_layout, true, mw.is_floating);
++                events.push(Event::WindowOpenedOrChanged { window });
++                continue;
++            };
++
++            let workspace_id = mw.workspace_id.map(|wid| wid.get());
++            let mut changed = ipc_win.workspace_id != workspace_id
++                || ipc_win.is_floating != mw.is_floating
++                || !ipc_win.is_minimized
++                || ipc_win.is_focused;
++
++            changed |= with_toplevel_role(mapped.toplevel(), |role| {
++                ipc_win.title != role.title || ipc_win.app_id != role.app_id
++            });
++
++            if changed {
++                let window = make_ipc_window(mapped, mw.workspace_id, min_layout, true, mw.is_floating);
++                events.push(Event::WindowOpenedOrChanged { window });
++            }
++        }
++
+         // It might make sense to push layout changes after closed windows (since windows about to
+         // be closed will occupy the same column/tile positions as the window that moved into this
+         // vacated space), but also we are already pushing some layout changes in
+diff --git a/src/layout/closing_window.rs b/src/layout/closing_window.rs
+index 1ae9c335..8c09cd79 100644
+--- a/src/layout/closing_window.rs
++++ b/src/layout/closing_window.rs
+@@ -1,5 +1,7 @@
++use std::cell::RefCell;
+ use std::collections::HashMap;
+ use std::rc::Rc;
++use std::time::Instant;
+ 
+ use anyhow::Context as _;
+ use glam::{Mat3, Vec2};
+@@ -59,6 +61,158 @@ pub struct ClosingWindow {
+ 
+     /// Random seed for the shader.
+     random_seed: f32,
++
++    /// Optional dock target & style when animating a minimize.
++    minimize_target: Option<(DockTarget, u32)>,
++}
++
++#[derive(Debug, Clone, Copy)]
++pub struct DockTarget {
++    pub x_frac: f64,
++    pub y_from_bottom: f64,
++    pub icon_size: f64,
++}
++
++impl Default for DockTarget {
++    fn default() -> Self {
++        Self {
++            x_frac: 0.5,
++            y_from_bottom: 38.0,
++            icon_size: 46.0,
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy)]
++pub struct MinimizeConfig {
++    pub style: u32,
++    pub duration_ms: u32,
++}
++
++impl Default for MinimizeConfig {
++    fn default() -> Self {
++        Self {
++            style: 0,
++            duration_ms: 420,
++        }
++    }
++}
++
++fn archipel_state_dir() -> Option<std::path::PathBuf> {
++    std::env::var_os("XDG_STATE_HOME")
++        .map(std::path::PathBuf::from)
++        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/state")))
++        .map(|p| p.join("archipel"))
++}
++
++/// Read live minimize animation style & duration written by archipel settings.
++pub fn minimize_config() -> MinimizeConfig {
++    if cfg!(test) {
++        return MinimizeConfig::default();
++    }
++    thread_local! {
++        static CFG_CACHE: RefCell<Option<(Instant, MinimizeConfig)>> = const { RefCell::new(None) };
++    }
++    CFG_CACHE.with(|cell| {
++        let mut guard = cell.borrow_mut();
++        let stale = guard
++            .as_ref()
++            .is_none_or(|(at, _)| at.elapsed().as_millis() > 200);
++        if stale {
++            let mut cfg = MinimizeConfig::default();
++            if let Some(text) = archipel_state_dir()
++                .and_then(|d| std::fs::read_to_string(d.join("minimize-style")).ok())
++            {
++                let mut parts = text.split_whitespace();
++                if let Some(s) = parts.next() {
++                    cfg.style = match s.trim().to_ascii_lowercase().as_str() {
++                        "scale" | "1" => 1,
++                        "drop" | "liquid" | "2" => 2,
++                        _ => 0,
++                    };
++                }
++                if let Some(ms) = parts.next().and_then(|v| v.parse::<u32>().ok()) {
++                    cfg.duration_ms = ms.clamp(160, 900);
++                }
++            }
++            *guard = Some((Instant::now(), cfg));
++        }
++        guard.as_ref().unwrap().1
++    })
++}
++
++/// Look up the dock icon target (x_frac, y_from_bottom, icon_size) written by archipel's dock.
++pub fn dock_target(app_id: Option<&str>) -> DockTarget {
++    if cfg!(test) {
++        return DockTarget::default();
++    }
++    thread_local! {
++        static CACHE: RefCell<Option<(Instant, DockTarget, HashMap<String, DockTarget>)>> =
++            const { RefCell::new(None) };
++    }
++    CACHE.with(|cell| {
++        let mut guard = cell.borrow_mut();
++        let stale = guard
++            .as_ref()
++            .is_none_or(|(at, _, _)| at.elapsed().as_millis() > 150);
++        if stale {
++            let mut base = DockTarget::default();
++            let mut map = HashMap::new();
++            if let Some(text) = archipel_state_dir()
++                .and_then(|d| std::fs::read_to_string(d.join("dock-icons")).ok())
++            {
++                for line in text.lines() {
++                    let mut parts = line.split('\t');
++                    let Some(k) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
++                        continue;
++                    };
++                    if k == "@dock" {
++                        if let Some(y) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
++                            if y.is_finite() {
++                                base.y_from_bottom = y.clamp(14.0, 140.0);
++                            }
++                        }
++                        if let Some(sz) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
++                            if sz.is_finite() {
++                                base.icon_size = sz.clamp(24.0, 96.0);
++                            }
++                        }
++                        continue;
++                    }
++                    if let Some(f) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
++                        if f.is_finite() {
++                            let mut t = DockTarget {
++                                x_frac: f.clamp(0.05, 0.95),
++                                ..base
++                            };
++                            if let Some(y) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
++                                if y.is_finite() {
++                                    t.y_from_bottom = y.clamp(14.0, 140.0);
++                                }
++                            }
++                            if let Some(sz) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
++                                if sz.is_finite() {
++                                    t.icon_size = sz.clamp(24.0, 96.0);
++                                }
++                            }
++                            map.insert(k.to_lowercase(), t);
++                        }
++                    }
++                }
++            }
++            *guard = Some((Instant::now(), base, map));
++        }
++        let (_, base, map) = guard.as_ref().unwrap();
++        let Some(app_id) = app_id.filter(|s| !s.is_empty()) else {
++            return *base;
++        };
++        let lower = app_id.to_lowercase();
++        let short = lower.rsplit('.').next().unwrap_or(&lower);
++        map.get(&lower)
++            .or_else(|| map.get(short))
++            .copied()
++            .unwrap_or(*base)
++    })
+ }
+ 
+ niri_render_elements! {
+@@ -153,9 +307,15 @@ impl ClosingWindow {
+             buffer_with_blocked_out_bg_offset,
+             anim_state: AnimationState::new(blocker, anim),
+             random_seed: fastrand::f32(),
++            minimize_target: None,
+         })
+     }
+ 
++    pub fn with_minimize_target(mut self, target: DockTarget, style: u32) -> Self {
++        self.minimize_target = Some((target, style));
++        self
++    }
++
+     pub fn advance_animations(&mut self) {
+         match &mut self.anim_state {
+             AnimationState::Waiting { blocker, anim } => {
+@@ -223,6 +383,52 @@ impl ClosingWindow {
+         let progress = anim.value();
+         let clamped_progress = anim.clamped_value().clamp(0., 1.);
+ 
++        if let Some((dt, style)) = self.minimize_target {
++            if Shaders::get(ctx.renderer)
++                .program(ProgramType::Minimize)
++                .is_some()
++            {
++                let relative = self.pos - view_rect.loc;
++                let win_loc = relative.to_physical_precise_round(scale).to_logical(scale);
++                let box_loc = win_loc + offset;
++                let tex_scale = self.buffer.texture_scale();
++                let tex_px = buffer.texture().size();
++                let box_size: Size<f64, Logical> = Size::from((
++                    f64::from(tex_px.w) / tex_scale.x,
++                    f64::from(tex_px.h) / tex_scale.y,
++                ));
++                let target: Point<f64, Logical> = Point::from((
++                    view_rect.size.w * dt.x_frac.clamp(0.05, 0.95),
++                    (view_rect.size.h - dt.y_from_bottom).max(16.0),
++                ));
++
++                let elem = ShaderRenderElement::new(
++                    ProgramType::Minimize,
++                    view_rect.size,
++                    None,
++                    scale.x as f32,
++                    1.,
++                    Rc::new([
++                        Uniform::new("niri_area_loc", [0.0f32, 0.0f32]),
++                        Uniform::new(
++                            "niri_area_size",
++                            [view_rect.size.w as f32, view_rect.size.h as f32],
++                        ),
++                        Uniform::new("niri_box_loc", [box_loc.x as f32, box_loc.y as f32]),
++                        Uniform::new("niri_box_size", [box_size.w as f32, box_size.h as f32]),
++                        Uniform::new("niri_target", [target.x as f32, target.y as f32]),
++                        Uniform::new("niri_icon_size", dt.icon_size as f32),
++                        Uniform::new("niri_progress", clamped_progress as f32),
++                        Uniform::new("niri_style", style as f32),
++                    ]),
++                    HashMap::from([(String::from("niri_tex"), buffer.texture().clone())]),
++                    Kind::Unspecified,
++                )
++                .with_location(Point::from((0., 0.)));
++                return Some(elem.into());
++            }
++        }
++
+         if Shaders::get(ctx.renderer)
+             .program(ProgramType::Close)
+             .is_some()
+diff --git a/src/layout/floating.rs b/src/layout/floating.rs
+index db2193a4..8bc71ec1 100644
+--- a/src/layout/floating.rs
++++ b/src/layout/floating.rs
+@@ -601,6 +601,58 @@ impl<W: LayoutElement> FloatingSpace<W> {
+         self.data.insert(to_idx, data);
+     }
+ 
++    pub fn take_minimize_snapshot_for_window(
++        &mut self,
++        id: &W::Id,
++    ) -> Option<(TileRenderSnapshot, Size<f64, Logical>, Point<f64, Logical>)> {
++        let (tile, tile_pos) = self
++            .tiles_with_render_positions_mut(false)
++            .find(|(tile, _)| tile.window().id() == id)?;
++        let snapshot = tile.take_unmap_snapshot()?;
++        let tile_size = tile.tile_size();
++        Some((snapshot, tile_size, tile_pos))
++    }
++
++    pub fn start_minimize_animation_for_tile(
++        &mut self,
++        renderer: &mut GlesRenderer,
++        snapshot: TileRenderSnapshot,
++        tile_size: Size<f64, Logical>,
++        tile_pos: Point<f64, Logical>,
++        target: crate::layout::closing_window::DockTarget,
++        blocker: TransactionBlocker,
++    ) {
++        let mcfg = crate::layout::closing_window::minimize_config();
++        let cfg = niri_config::Animation {
++            off: self.options.animations.window_close.anim.off,
++            kind: niri_config::animations::Kind::Easing(niri_config::animations::EasingParams {
++                duration_ms: mcfg.duration_ms,
++                curve: niri_config::animations::Curve::CubicBezier(0.25, 0.1, 0.20, 1.0),
++            }),
++        };
++        let anim = Animation::new(self.clock.clone(), 0., 1., 0., cfg);
++
++        let blocker = if self.options.disable_transactions {
++            TransactionBlocker::completed()
++        } else {
++            blocker
++        };
++
++        let scale = Scale::from(self.scale);
++        let res = ClosingWindow::new(
++            renderer, snapshot, scale, tile_size, tile_pos, blocker, anim,
++        );
++        match res {
++            Ok(closing) => {
++                self.closing_windows
++                    .push(closing.with_minimize_target(target, mcfg.style));
++            }
++            Err(err) => {
++                warn!("error creating a minimize window animation: {err:?}");
++            }
++        }
++    }
++
+     pub fn start_close_animation_for_tile(
+         &mut self,
+         renderer: &mut GlesRenderer,
+@@ -698,6 +750,25 @@ impl<W: LayoutElement> FloatingSpace<W> {
+         true
+     }
+ 
++    pub fn start_unminimize_animation(
++        &mut self,
++        id: &W::Id,
++        target: crate::layout::closing_window::DockTarget,
++        floating_pos: Option<Point<f64, SizeFrac>>,
++    ) -> bool {
++        let Some(idx) = self.idx_of(id) else {
++            return false;
++        };
++
++        if let Some(pos) = floating_pos {
++            self.tiles[idx].floating_pos = Some(pos);
++            self.data[idx].pos = pos;
++            self.data[idx].recompute_logical_pos();
++        }
++        self.tiles[idx].start_unminimize_animation(target);
++        true
++    }
++
+     pub fn toggle_window_height(&mut self, id: Option<&W::Id>, forwards: bool) {
+         let Some(id) = id.or(self.active_window_id.as_ref()).cloned() else {
+             return;
+diff --git a/src/layout/mod.rs b/src/layout/mod.rs
+index 7435a5a6..1eacc8a2 100644
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -507,6 +507,31 @@ pub struct RemovedTile<W: LayoutElement> {
+     is_floating: bool,
+ }
+ 
++impl<W: LayoutElement> RemovedTile<W> {
++    pub fn into_window(self) -> W {
++        self.tile.into_window()
++    }
++
++    pub fn preset_width(&self) -> Option<PresetSize> {
++        match self.width {
++            ColumnWidth::Proportion(p) => Some(PresetSize::Proportion(p)),
++            ColumnWidth::Fixed(f) => Some(PresetSize::Fixed(f.round() as i32)),
++        }
++    }
++
++    pub fn is_full_width(&self) -> bool {
++        self.is_full_width
++    }
++
++    pub fn is_floating(&self) -> bool {
++        self.is_floating
++    }
++
++    pub fn floating_pos(&self) -> Option<Point<f64, SizeFrac>> {
++        self.tile.floating_pos
++    }
++}
++
+ /// Whether to activate a newly added window.
+ #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+ pub enum ActivateWindow {
+@@ -4857,6 +4882,19 @@ impl<W: LayoutElement> Layout<W> {
+         }
+     }
+ 
++    pub fn start_unminimize_animation_for_window(
++        &mut self,
++        window: &W::Id,
++        target: crate::layout::closing_window::DockTarget,
++        floating_pos: Option<Point<f64, SizeFrac>>,
++    ) {
++        for ws in self.workspaces_mut() {
++            if ws.start_unminimize_animation(window, target, floating_pos) {
++                return;
++            }
++        }
++    }
++
+     pub fn store_unmap_snapshot(
+         &mut self,
+         renderer: &mut GlesRenderer,
+@@ -4952,6 +4990,45 @@ impl<W: LayoutElement> Layout<W> {
+         }
+     }
+ 
++    pub fn start_minimize_animation_for_window(
++        &mut self,
++        renderer: &mut GlesRenderer,
++        window: &W::Id,
++        target: crate::layout::closing_window::DockTarget,
++        blocker: TransactionBlocker,
++    ) {
++        match &mut self.monitor_set {
++            MonitorSet::Normal { monitors, .. } => {
++                for mon in monitors {
++                    for ws in &mut mon.workspaces {
++                        if ws.has_window(window) {
++                            ws.start_minimize_animation_for_window(
++                                renderer,
++                                window,
++                                target,
++                                blocker,
++                            );
++                            return;
++                        }
++                    }
++                }
++            }
++            MonitorSet::NoOutputs { workspaces, .. } => {
++                for ws in workspaces {
++                    if ws.has_window(window) {
++                        ws.start_minimize_animation_for_window(
++                            renderer,
++                            window,
++                            target,
++                            blocker,
++                        );
++                        return;
++                    }
++                }
++            }
++        }
++    }
++
+     pub fn start_close_animation_for_window(
+         &mut self,
+         renderer: &mut GlesRenderer,
+diff --git a/src/layout/opening_window.rs b/src/layout/opening_window.rs
+index c7e71070..64b2a0e8 100644
+--- a/src/layout/opening_window.rs
++++ b/src/layout/opening_window.rs
+@@ -22,6 +22,7 @@ pub struct OpenAnimation {
+     anim: Animation,
+     random_seed: f32,
+     buffer: OffscreenBuffer,
++    minimize_target: Option<(Point<f64, Logical>, f64, u32)>,
+ }
+ 
+ niri_render_elements! {
+@@ -37,6 +38,21 @@ impl OpenAnimation {
+             anim,
+             random_seed: fastrand::f32(),
+             buffer: OffscreenBuffer::default(),
++            minimize_target: None,
++        }
++    }
++
++    pub fn new_unminimize(
++        anim: Animation,
++        target: Point<f64, Logical>,
++        icon_size: f64,
++        style: u32,
++    ) -> Self {
++        Self {
++            anim,
++            random_seed: fastrand::f32(),
++            buffer: OffscreenBuffer::default(),
++            minimize_target: Some((target, icon_size, style)),
+         }
+     }
+ 
+@@ -67,6 +83,54 @@ impl OpenAnimation {
+             .render(renderer, scale, elements)
+             .context("error rendering to offscreen buffer")?;
+ 
++        if let Some((target, icon_size, style)) = self.minimize_target {
++            if Shaders::get(renderer).program(ProgramType::Minimize).is_some() {
++                let offset = elem.offset();
++                let texture = elem.texture();
++                let box_loc = location + offset;
++                let box_size = elem.logical_size();
++
++                let pad = 40.;
++                let min_x = box_loc.x.min(target.x - icon_size) - pad;
++                let min_y = box_loc.y.min(target.y - icon_size) - pad;
++                let max_x = (box_loc.x + box_size.w).max(target.x + icon_size) + pad;
++                let max_y = (box_loc.y + box_size.h).max(target.y + icon_size) + pad;
++                let area = Rectangle::new(
++                    Point::from((min_x, min_y)),
++                    Size::from(((max_x - min_x).max(1.), (max_y - min_y).max(1.))),
++                )
++                .to_physical_precise_up(scale)
++                .to_logical(scale);
++
++                let elem = ShaderRenderElement::new(
++                    ProgramType::Minimize,
++                    area.size,
++                    None,
++                    scale.x as f32,
++                    alpha,
++                    Rc::new([
++                        Uniform::new("niri_area_loc", [area.loc.x as f32, area.loc.y as f32]),
++                        Uniform::new(
++                            "niri_area_size",
++                            [area.size.w as f32, area.size.h as f32],
++                        ),
++                        Uniform::new("niri_box_loc", [box_loc.x as f32, box_loc.y as f32]),
++                        Uniform::new("niri_box_size", [box_size.w as f32, box_size.h as f32]),
++                        Uniform::new("niri_target", [target.x as f32, target.y as f32]),
++                        Uniform::new("niri_icon_size", icon_size as f32),
++                        Uniform::new("niri_progress", (1. - clamped_progress) as f32),
++                        Uniform::new("niri_style", style as f32),
++                    ]),
++                    HashMap::from([(String::from("niri_tex"), texture.clone())]),
++                    Kind::Unspecified,
++                )
++                .with_location(area.loc);
++
++                data.id = elem.id().clone();
++                return Ok((elem.into(), data));
++            }
++        }
++
+         if Shaders::get(renderer).program(ProgramType::Open).is_some() {
+             // OffscreenBuffer renders with Transform::Normal and the scale that we passed, so we
+             // can assume that below.
+diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+index b00a3eaa..98d4adac 100644
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -1476,6 +1476,51 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+         true
+     }
+ 
++    pub fn take_minimize_snapshot_for_window(
++        &mut self,
++        window: &W::Id,
++    ) -> Option<(TileRenderSnapshot, Size<f64, Logical>, Point<f64, Logical>)> {
++        let (tile, tile_pos) = self
++            .tiles_with_render_positions_mut(false)
++            .find(|(tile, _)| tile.window().id() == window)?;
++        let snapshot = tile.take_unmap_snapshot()?;
++        let tile_size = tile.tile_size();
++
++        let (col_idx, tile_idx) = self
++            .columns
++            .iter()
++            .enumerate()
++            .find_map(|(col_idx, col)| {
++                col.tiles
++                    .iter()
++                    .position(|tile| tile.window().id() == window)
++                    .map(move |tile_idx| (col_idx, tile_idx))
++            })?;
++
++        let col = &self.columns[col_idx];
++        let removing_last = col.tiles.len() == 1;
++        if col.display_mode == ColumnDisplay::Tabbed && tile_idx != col.active_tile_idx {
++            return None;
++        }
++
++        let next = if !removing_last {
++            Some(col_idx)
++        } else if col_idx < self.active_column_idx {
++            col_idx.checked_sub(1)
++        } else {
++            Some(col_idx + 1)
++        };
++        if let Some(col) = next.and_then(|idx| self.columns.get_mut(idx)) {
++            for tile in &mut col.tiles {
++                if tile.window().id() != window {
++                    tile.fill_gap();
++                }
++            }
++        }
++
++        Some((snapshot, tile_size, tile_pos))
++    }
++
+     pub fn start_close_animation_for_window(
+         &mut self,
+         renderer: &mut GlesRenderer,
+@@ -1589,6 +1634,35 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+         }
+     }
+ 
++    pub fn start_unminimize_animation(
++        &mut self,
++        id: &W::Id,
++        target: crate::layout::closing_window::DockTarget,
++    ) -> bool {
++        let Some(idx) = self
++            .columns
++            .iter_mut()
++            .position(|col| col.start_unminimize_animation(id, target))
++        else {
++            return false;
++        };
++        if self.columns[idx].tiles.len() == 1 {
++            if let Some(left) = idx.checked_sub(1) {
++                self.columns[left]
++                    .tiles
++                    .iter_mut()
++                    .for_each(|tile| tile.make_room(Side::Right));
++            }
++            if let Some(right) = self.columns.get_mut(idx + 1) {
++                right
++                    .tiles
++                    .iter_mut()
++                    .for_each(|tile| tile.make_room(Side::Left));
++            }
++        }
++        true
++    }
++
+     pub fn start_open_animation(&mut self, id: &W::Id) -> bool {
+         let Some(idx) = self.columns.iter_mut().position(|col| col.start_open_animation(id)) else {
+             return false;
+@@ -5561,6 +5635,20 @@ impl<W: LayoutElement> Column<W> {
+         Rectangle::new(self.tiles_origin(), area_size)
+     }
+ 
++    pub fn start_unminimize_animation(
++        &mut self,
++        id: &W::Id,
++        target: crate::layout::closing_window::DockTarget,
++    ) -> bool {
++        for tile in &mut self.tiles {
++            if tile.window().id() == id {
++                tile.start_unminimize_animation(target);
++                return true;
++            }
++        }
++        false
++    }
++
+     pub fn start_open_animation(&mut self, id: &W::Id) -> bool {
+         for tile in &mut self.tiles {
+             if tile.window().id() == id {
+diff --git a/src/layout/tile.rs b/src/layout/tile.rs
+index aef70ca6..4121e535 100644
+--- a/src/layout/tile.rs
++++ b/src/layout/tile.rs
+@@ -758,6 +758,30 @@ impl<W: LayoutElement> Tile<W> {
+         }
+     }
+ 
++    pub fn start_unminimize_animation(&mut self, dt: crate::layout::closing_window::DockTarget) {
++        let mcfg = crate::layout::closing_window::minimize_config();
++        let dur = (mcfg.duration_ms.saturating_mul(92) / 100).clamp(160, 860);
++        let cfg = niri_config::Animation {
++            off: self.options.animations.window_open.anim.off,
++            kind: niri_config::animations::Kind::Easing(niri_config::animations::EasingParams {
++                duration_ms: dur,
++                curve: niri_config::animations::Curve::CubicBezier(0.22, 0.62, 0.36, 1.0),
++            }),
++        };
++        let target = Point::from((
++            self.view_size.w * dt.x_frac.clamp(0.05, 0.95),
++            (self.view_size.h - dt.y_from_bottom).max(16.0),
++        ));
++        self.wobble = None;
++        self.jelly = None;
++        self.open_animation = Some(OpenAnimation::new_unminimize(
++            Animation::new(self.clock.clone(), 0., 1., 0., cfg),
++            target,
++            dt.icon_size,
++            mcfg.style,
++        ));
++    }
++
+     /// A new window swells next to it, on this side.
+     pub(super) fn make_room(&mut self, side: Side) {
+         let strength = strengths().swell;
+@@ -902,6 +926,10 @@ impl<W: LayoutElement> Tile<W> {
+         &self.window
+     }
+ 
++    pub fn into_window(self) -> W {
++        self.window
++    }
++
+     pub fn window_mut(&mut self) -> &mut W {
+         &mut self.window
+     }
+@@ -1636,7 +1664,17 @@ impl<W: LayoutElement> Tile<W> {
+                 Point::new(0., 0.),
+                 xray_pos,
+                 focus_ring,
+-                &mut |elem| elements.push(elem),
++                &mut |elem| {
++                    // Non-xray blur captures the real framebuffer, so keep it out of the blank offscreen buffer.
++                    if !matches!(
++                        elem,
++                        TileRenderElement::BackgroundEffect(
++                            BackgroundEffectElement::FramebufferEffect(_)
++                        )
++                    ) {
++                        elements.push(elem);
++                    }
++                },
+             );
+             match open.render(
+                 ctx.renderer,
+diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
+index 28b7bb74..469cc17c 100644
+--- a/src/layout/workspace.rs
++++ b/src/layout/workspace.rs
+@@ -1788,6 +1788,30 @@ impl<W: LayoutElement> Workspace<W> {
+         }
+     }
+ 
++    pub fn start_minimize_animation_for_window(
++        &mut self,
++        renderer: &mut GlesRenderer,
++        window: &W::Id,
++        target: crate::layout::closing_window::DockTarget,
++        blocker: TransactionBlocker,
++    ) {
++        let taken = if self.floating.has_window(window) {
++            self.floating.take_minimize_snapshot_for_window(window)
++        } else {
++            self.scrolling.take_minimize_snapshot_for_window(window)
++        };
++        if let Some((snapshot, tile_size, tile_pos)) = taken {
++            self.floating.start_minimize_animation_for_tile(
++                renderer,
++                snapshot,
++                tile_size,
++                tile_pos,
++                target,
++                blocker,
++            );
++        }
++    }
++
+     pub fn start_close_animation_for_window(
+         &mut self,
+         renderer: &mut GlesRenderer,
+@@ -1819,6 +1843,18 @@ impl<W: LayoutElement> Workspace<W> {
+         self.scrolling.start_open_animation(id) || self.floating.start_open_animation(id)
+     }
+ 
++    pub fn start_unminimize_animation(
++        &mut self,
++        id: &W::Id,
++        target: crate::layout::closing_window::DockTarget,
++        floating_pos: Option<Point<f64, super::SizeFrac>>,
++    ) -> bool {
++        self.scrolling.start_unminimize_animation(id, target)
++            || self
++                .floating
++                .start_unminimize_animation(id, target, floating_pos)
++    }
++
+     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&W, HitType)> {
+         // This logic is consistent with tiles_with_render_positions().
+         if self.is_floating_visible() {
+diff --git a/src/niri.rs b/src/niri.rs
+index 69bdbb0c..195e9d11 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -220,6 +220,16 @@ pub struct SavedKeyboardState {
+     pub num_lock: Option<bool>,
+ }
+ 
++pub struct MinimizedWindow {
++    pub mapped: Mapped,
++    pub width: Option<niri_config::PresetSize>,
++    pub is_full_width: bool,
++    pub is_floating: bool,
++    pub floating_pos: Option<Point<f64, crate::layout::SizeFrac>>,
++    pub workspace_id: Option<WorkspaceId>,
++    pub output_name: Option<String>,
++}
++
+ pub struct Niri {
+     pub config: Rc<RefCell<Config>>,
+ 
+@@ -267,6 +277,9 @@ pub struct Niri {
+     // Windows which don't have a buffer attached yet.
+     pub unmapped_windows: HashMap<WlSurface, Unmapped>,
+ 
++    /// Windows currently minimized off-layout (ordered oldest -> most recently minimized).
++    pub minimized_windows: Vec<MinimizedWindow>,
++
+     /// Layer surfaces which don't have a buffer attached yet.
+     pub unmapped_layer_surfaces: HashSet<WlSurface>,
+ 
+@@ -1222,6 +1235,168 @@ impl State {
+         self.niri.queue_redraw_all();
+     }
+ 
++    pub fn minimize_window(&mut self, id: Option<MappedId>) -> bool {
++        let target = if let Some(id) = id {
++            let mut found = None;
++            self.niri.layout.with_windows(|mapped, output, ws_id, _| {
++                if mapped.id() == id {
++                    let app_id =
++                        crate::utils::with_toplevel_role(mapped.toplevel(), |r| r.app_id.clone());
++                    found = Some((
++                        mapped.window.clone(),
++                        mapped.id(),
++                        app_id,
++                        output.cloned(),
++                        ws_id,
++                    ));
++                }
++            });
++            found
++        } else {
++            self.niri.layout.focus().and_then(|focused| {
++                let target_id = focused.id();
++                let mut found = None;
++                self.niri.layout.with_windows(|mapped, output, ws_id, _| {
++                    if mapped.id() == target_id {
++                        let app_id =
++                        crate::utils::with_toplevel_role(mapped.toplevel(), |r| r.app_id.clone());
++                        found = Some((
++                            mapped.window.clone(),
++                            mapped.id(),
++                            app_id,
++                            output.cloned(),
++                            ws_id,
++                        ));
++                    }
++                });
++                found
++            })
++        };
++
++        let Some((window, mapped_id, app_id, output, ws_id)) = target else {
++            return false;
++        };
++
++        let dock_target = crate::layout::closing_window::dock_target(app_id.as_deref());
++        self.store_unmap_snapshot(&window, output.as_ref());
++
++        let transaction = crate::utils::transaction::Transaction::new();
++        let blocker = transaction.blocker();
++        self.backend.with_primary_renderer(|renderer| {
++            self.niri.layout.start_minimize_animation_for_window(
++                renderer,
++                &window,
++                dock_target,
++                blocker,
++            );
++        });
++
++        let was_active = self.niri.layout.focus().map(|m| &m.window) == Some(&window);
++
++        self.niri.window_mru_ui.remove_window(mapped_id);
++        let Some(removed) = self.niri.layout.remove_window(&window, transaction.clone()) else {
++            return false;
++        };
++
++        if !transaction.is_last() {
++            transaction.register_deadline_timer(&self.niri.event_loop);
++        }
++
++        let width = removed.preset_width();
++        let is_full_width = removed.is_full_width();
++        let is_floating = removed.is_floating();
++        let floating_pos = removed.floating_pos();
++        let mapped = removed.into_window();
++
++        mapped.toplevel().with_pending_state(|state| {
++            state.states.unset(
++                smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated,
++            );
++        });
++        mapped.toplevel().send_configure();
++
++        self.niri.minimized_windows.push(MinimizedWindow {
++            mapped,
++            width,
++            is_full_width,
++            is_floating,
++            floating_pos,
++            workspace_id: ws_id,
++            output_name: output.as_ref().map(|o| o.name()),
++        });
++
++        if was_active {
++            self.maybe_warp_cursor_to_focus();
++        }
++
++        self.niri.queue_redraw_all();
++        true
++    }
++
++    pub fn unminimize_window(&mut self, id: Option<MappedId>) -> bool {
++        let idx = if let Some(id) = id {
++            self.niri
++                .minimized_windows
++                .iter()
++                .position(|mw| mw.mapped.id() == id)
++        } else {
++            self.niri.minimized_windows.len().checked_sub(1)
++        };
++        let Some(idx) = idx else {
++            return false;
++        };
++
++        let mw = self.niri.minimized_windows.remove(idx);
++        let app_id =
++            crate::utils::with_toplevel_role(mw.mapped.toplevel(), |r| r.app_id.clone());
++        let dock_target = crate::layout::closing_window::dock_target(app_id.as_deref());
++        let window = mw.mapped.window.clone();
++        let mapped_id = mw.mapped.id();
++
++        let _ = self.niri.layout.add_window(
++            mw.mapped,
++            crate::layout::AddWindowTarget::Auto,
++            mw.width,
++            None,
++            mw.is_full_width,
++            mw.is_floating,
++            crate::layout::ActivateWindow::Yes,
++        );
++
++        self.niri.layout.start_unminimize_animation_for_window(
++            &window,
++            dock_target,
++            mw.floating_pos,
++        );
++        self.niri
++            .window_mru_ui
++            .update_window(&self.niri.layout, mapped_id);
++        self.niri.layer_shell_on_demand_focus = None;
++        self.maybe_warp_cursor_to_focus();
++        self.niri.queue_redraw_all();
++        true
++    }
++
++    pub fn toggle_window_minimized(&mut self, id: Option<MappedId>) -> bool {
++        if let Some(id) = id {
++            if self
++                .niri
++                .minimized_windows
++                .iter()
++                .any(|mw| mw.mapped.id() == id)
++            {
++                return self.unminimize_window(Some(id));
++            }
++            return self.minimize_window(Some(id));
++        }
++
++        if self.niri.layout.focus().is_some() {
++            self.minimize_window(None)
++        } else {
++            self.unminimize_window(None)
++        }
++    }
++
+     pub fn confirm_mru(&mut self) {
+         if let Some(window) = self.niri.close_mru(MruCloseRequest::Confirm) {
+             // focus_window() will warp the cursor to the window only when the keyboard focus is on
+@@ -2728,7 +2903,11 @@ impl Niri {
+         let compositor_state = CompositorState::new_v6::<State>(&display_handle);
+         let xdg_shell_state = XdgShellState::new_with_capabilities::<State>(
+             &display_handle,
+-            [WmCapabilities::Fullscreen, WmCapabilities::Maximize],
++            [
++                WmCapabilities::Fullscreen,
++                WmCapabilities::Maximize,
++                WmCapabilities::Minimize,
++            ],
+         );
+         let xdg_decoration_state =
+             XdgDecorationState::new_with_filter::<State, _>(&display_handle, |client| {
+@@ -3045,6 +3224,7 @@ impl Niri {
+             sorted_outputs: Vec::default(),
+             output_state: HashMap::new(),
+             unmapped_windows: HashMap::new(),
++            minimized_windows: Vec::new(),
+             unmapped_layer_surfaces: HashSet::new(),
+             mapped_layer_surfaces: HashMap::new(),
+             root_surface: HashMap::new(),
+@@ -8027,6 +8207,11 @@ impl Niri {
+                 }
+             }
+ 
++            for mw in &mut self.minimized_windows {
++                mw.mapped
++                    .recompute_window_rules(window_rules, self.is_at_startup);
++            }
++
+             let mut windows = vec![];
+             self.layout.with_windows_mut(|mapped, _| {
+                 if mapped.recompute_window_rules(window_rules, self.is_at_startup) {
+diff --git a/src/protocols/foreign_toplevel.rs b/src/protocols/foreign_toplevel.rs
+index 0f563211..50ca5f7e 100644
+--- a/src/protocols/foreign_toplevel.rs
++++ b/src/protocols/foreign_toplevel.rs
+@@ -53,13 +53,15 @@ pub trait ForeignToplevelHandler {
+     fn unset_fullscreen(&mut self, wl_surface: WlSurface);
+     fn set_maximized(&mut self, wl_surface: WlSurface);
+     fn unset_maximized(&mut self, wl_surface: WlSurface);
++    fn set_minimized(&mut self, wl_surface: WlSurface);
++    fn unset_minimized(&mut self, wl_surface: WlSurface);
+ }
+ 
+ struct ToplevelData {
+     identifier: MappedId,
+     title: Option<String>,
+     app_id: Option<String>,
+-    states: ArrayVec<u32, 3>,
++    states: ArrayVec<u32, 4>,
+     output: Option<Output>,
+ 
+     ext_list_instances: HashSet<ExtForeignToplevelHandleV1>,
+@@ -111,7 +113,13 @@ pub fn refresh(state: &mut State) {
+ 
+     // Handle closed windows.
+     protocol_state.toplevels.retain(|surface, data| {
+-        if state.niri.layout.find_window_and_output(surface).is_some() {
++        if state.niri.layout.find_window_and_output(surface).is_some()
++            || state
++                .niri
++                .minimized_windows
++                .iter()
++                .any(|mw| mw.mapped.toplevel().wl_surface() == surface)
++        {
+             return true;
+         }
+ 
+@@ -126,6 +134,27 @@ pub fn refresh(state: &mut State) {
+         false
+     });
+ 
++    // Refresh minimized windows so taskbars/docks see State::Minimized.
++    for mw in &state.niri.minimized_windows {
++        let toplevel = mw.mapped.toplevel();
++        let wl_surface = toplevel.wl_surface();
++        with_toplevel_role_and_current(toplevel, |role, cur| {
++            let Some(cur) = cur else {
++                return;
++            };
++            refresh_toplevel(
++                protocol_state,
++                wl_surface,
++                mw.mapped.id(),
++                role,
++                cur,
++                None,
++                false,
++                true,
++            );
++        });
++    }
++
+     // Handle new and existing windows.
+     //
+     // Save the focused window for last, this way when the focus changes, we will first deactivate
+@@ -151,6 +180,7 @@ pub fn refresh(state: &mut State) {
+                     cur,
+                     output,
+                     false,
++                    false,
+                 );
+             }
+         });
+@@ -174,6 +204,7 @@ pub fn refresh(state: &mut State) {
+                 cur,
+                 output.as_ref(),
+                 true,
++                false,
+             );
+         });
+     }
+@@ -212,8 +243,9 @@ fn refresh_toplevel(
+     current: &ToplevelState,
+     output: Option<&Output>,
+     has_focus: bool,
++    is_minimized: bool,
+ ) {
+-    let states = to_state_vec(&current.states, has_focus);
++    let states = to_state_vec(&current.states, has_focus, is_minimized);
+ 
+     match protocol_state.toplevels.entry(wl_surface.clone()) {
+         Entry::Occupied(entry) => {
+@@ -655,8 +687,10 @@ where
+             zwlr_foreign_toplevel_handle_v1::Request::UnsetMaximized => {
+                 state.unset_maximized(surface)
+             }
+-            zwlr_foreign_toplevel_handle_v1::Request::SetMinimized => (),
+-            zwlr_foreign_toplevel_handle_v1::Request::UnsetMinimized => (),
++            zwlr_foreign_toplevel_handle_v1::Request::SetMinimized => state.set_minimized(surface),
++            zwlr_foreign_toplevel_handle_v1::Request::UnsetMinimized => {
++                state.unset_minimized(surface)
++            }
+             zwlr_foreign_toplevel_handle_v1::Request::Activate { .. } => {
+                 state.activate(surface);
+             }
+@@ -683,7 +717,11 @@ where
+     }
+ }
+ 
+-fn to_state_vec(states: &ToplevelStateSet, has_focus: bool) -> ArrayVec<u32, 3> {
++fn to_state_vec(
++    states: &ToplevelStateSet,
++    has_focus: bool,
++    is_minimized: bool,
++) -> ArrayVec<u32, 4> {
+     let mut rv = ArrayVec::new();
+     if states.contains(xdg_toplevel::State::Maximized) {
+         rv.push(zwlr_foreign_toplevel_handle_v1::State::Maximized as u32);
+@@ -691,6 +729,9 @@ fn to_state_vec(states: &ToplevelStateSet, has_focus: bool) -> ArrayVec<u32, 3>
+     if states.contains(xdg_toplevel::State::Fullscreen) {
+         rv.push(zwlr_foreign_toplevel_handle_v1::State::Fullscreen as u32);
+     }
++    if is_minimized {
++        rv.push(zwlr_foreign_toplevel_handle_v1::State::Minimized as u32);
++    }
+ 
+     // HACK: wlr-foreign-toplevel-management states:
+     //
+@@ -700,7 +741,7 @@ fn to_state_vec(states: &ToplevelStateSet, has_focus: bool) -> ArrayVec<u32, 3>
+     // focus, i.e. they don't expect multiple windows to have it set at once. Even Waybar which
+     // handles multiple activated windows correctly uses it in its design in such a way that
+     // keyboard focus would make more sense. Let's do what the clients expect.
+-    if has_focus {
++    if has_focus && !is_minimized {
+         rv.push(zwlr_foreign_toplevel_handle_v1::State::Activated as u32);
+     }
+ 
+diff --git a/src/render_helpers/shaders/minimize.frag b/src/render_helpers/shaders/minimize.frag
+new file mode 100644
+index 00000000..d237a7ac
+--- /dev/null
++++ b/src/render_helpers/shaders/minimize.frag
+@@ -0,0 +1,339 @@
++precision highp float;
++
++#if defined(DEBUG_FLAGS)
++uniform float niri_tint;
++#endif
++
++varying vec2 niri_v_coords;
++uniform vec2 niri_size;
++
++uniform float niri_alpha;
++uniform float niri_scale;
++
++uniform vec2 niri_area_loc;
++uniform vec2 niri_area_size;
++uniform vec2 niri_box_loc;
++uniform vec2 niri_box_size;
++uniform vec2 niri_target;
++uniform float niri_icon_size;
++uniform float niri_progress;
++uniform float niri_style;
++uniform sampler2D niri_tex;
++
++const float PI = 3.14159265359;
++
++float rrect_sdf(vec2 p_local, vec2 size, float r) {
++    vec2 half_s = size * 0.5;
++    float rad = clamp(r, 0.0, min(half_s.x, half_s.y));
++    vec2 q = abs(p_local - half_s) - (half_s - vec2(rad));
++    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rad;
++}
++
++// Adaptive anisotropic 5x3 tent filter: 1-tap crisp at native size, silky Retina-smooth when minified.
++vec4 sample_smooth(vec2 uv, float span_x, float span_y) {
++    vec2 pixels = max(niri_box_size * niri_scale, vec2(1.0));
++    vec2 half_px = 0.5 / pixels;
++
++    float foot_x = 1.0 / max(span_x * niri_scale, 1.0);
++    float foot_y = 1.0 / max(span_y * niri_scale, 1.0);
++    float rx = clamp(foot_x * 0.52 - half_px.x * 0.9, 0.0, 0.050);
++    float ry = clamp(foot_y * 0.52 - half_px.y * 0.9, 0.0, 0.050);
++
++    if (rx < 0.00018 && ry < 0.00018) {
++        return texture2D(niri_tex, clamp(uv, half_px, 1.0 - half_px));
++    }
++
++    vec4 acc = vec4(0.0);
++    float wsum = 0.0;
++    for (int iy = -1; iy <= 1; iy++) {
++        float wy = (iy == 0) ? 0.50 : 0.25;
++        float sy = clamp(uv.y + float(iy) * ry, half_px.y, 1.0 - half_px.y);
++        for (int ix = -2; ix <= 2; ix++) {
++            float wx = (ix == 0) ? 0.30 : ((ix == -1 || ix == 1) ? 0.23 : 0.12);
++            float w = wx * wy;
++            float sx = clamp(uv.x + float(ix) * 0.65 * rx, half_px.x, 1.0 - half_px.x);
++            acc += texture2D(niri_tex, vec2(sx, sy)) * w;
++            wsum += w;
++        }
++    }
++    return acc / wsum;
++}
++
++// Evaluate Genie Pro channel walls at a given logical Y coordinate.
++void genie_walls(
++    float y,
++    float chan_y0,
++    float chan_h,
++    float bx0,
++    float bx1,
++    float tx,
++    float half_dock,
++    float t_bend,
++    float slide_wall,
++    out float x_left,
++    out float x_right,
++    out float s,
++    out float dwall_dy
++) {
++    s = clamp((y - chan_y0) / chan_h, 0.0, 1.0);
++    float curve = 0.5 - 0.5 * cos(s * PI);
++    float dcurve_dy = 0.5 * PI * sin(s * PI) / chan_h;
++    float wall_raw = t_bend * curve + slide_wall * (1.0 - curve);
++    float wall_t = clamp(wall_raw, 0.0, 1.0);
++    x_left = mix(bx0, tx - half_dock, wall_t);
++    x_right = mix(bx1, tx + half_dock, wall_t);
++    dwall_dy = (t_bend - slide_wall) * dcurve_dy;
++}
++
++// Mode 0: True macOS Genie Pro (fixed cosine S-channel + sliding sheet + curvature shading + AA rounded corners).
++vec4 render_genie(vec2 pos, float p) {
++    float W = max(niri_box_size.x, 1.0);
++    float H = max(niri_box_size.y, 1.0);
++    float bx0 = niri_box_loc.x;
++    float bx1 = bx0 + W;
++    float by0 = niri_box_loc.y;
++    float by1 = by0 + H;
++
++    float tx = niri_target.x;
++    float ty = niri_target.y;
++    float icon_sz = max(niri_icon_size, 24.0);
++    float half_dock = max(icon_sz * 0.42, 13.0);
++
++    // Phase 1: lower half curves smoothly into dock icon mouth; Phase 2: sheet glides down through the mouth.
++    float t_bend = smoothstep(0.0, 0.46, p);
++    float t_slide = smoothstep(0.12, 1.0, p);
++    float slide_e = t_slide * sqrt(max(t_slide, 0.0001));
++    float slide_wall = pow(max(t_slide, 0.0001), 1.18) * 0.90;
++
++    float mouth_y = ty + icon_sz * 0.05;
++    float t_bot = smoothstep(0.0, 0.44, p);
++    float y_bot_vis = mix(by1, mouth_y, t_bot);
++    float chan_y0 = by0;
++    float chan_y1 = max(y_bot_vis, by0 + 1.0);
++    float chan_h = max(chan_y1 - chan_y0, 1.0);
++
++    float y_top = mix(by0, min(ty - 4.0, mouth_y - 2.0), slide_e);
++    float vis_h = max(y_bot_vis - y_top, 1.0);
++
++    // Early reject outside padded vertical bounds (including soft shadow pad).
++    if (pos.y < y_top - 32.0 || pos.y > y_bot_vis + 34.0) {
++        return vec4(0.0);
++    }
++
++    // Virtual bottom travels INTO the dock icon so content genuinely flows into the mouth instead of squishing.
++    float swallow = slide_e * max(H * 0.44, 150.0) * (1.0 - 0.35 * smoothstep(0.75, 1.0, p));
++    float y_bot_virt = y_bot_vis + swallow;
++    float span_y = max(y_bot_virt - y_top, 1.0);
++
++    float x_left, x_right, s, dwall_dy;
++    genie_walls(pos.y, chan_y0, chan_h, bx0, bx1, tx, half_dock, t_bend, slide_wall, x_left, x_right, s, dwall_dy);
++    float span_x = max(x_right - x_left, 1.0);
++
++    // Early reject outside padded horizontal bounds.
++    if (pos.x < x_left - 34.0 || pos.x > x_right + 34.0) {
++        return vec4(0.0);
++    }
++
++    float aa = 1.0 / max(niri_scale, 1.0);
++    // Perpendicular distance correction for steep curved walls.
++    float slope_l = (tx - half_dock - bx0) * dwall_dy;
++    float slope_r = (tx + half_dock - bx1) * dwall_dy;
++    float edge_slope = (pos.x < 0.5 * (x_left + x_right)) ? slope_l : slope_r;
++    float perp_k = inversesqrt(1.0 + edge_slope * edge_slope);
++
++    // Smoothly introduce rounded corners once motion begins (0 at rest -> 10px -> 6px at mouth).
++    float corner_r = mix(10.0, 6.0, t_slide) * smoothstep(0.02, 0.20, p);
++    float sdf = rrect_sdf(vec2(pos.x - x_left, pos.y - y_top), vec2(span_x, vis_h), corner_r);
++    float mask = 1.0 - smoothstep(-0.48 * aa, 0.48 * aa, sdf * perp_k);
++
++    // Only dissolve the bottom into the dock icon once the sheet reaches the dock mouth
++    // (1.0 everywhere near p = 0 so tall/tiled windows extending below the dock are never clipped).
++    float t_mouth = smoothstep(0.18, 0.48, p);
++    float fade_band = max(icon_sz * 0.36, 14.0);
++    float raw_mouth_fade = 1.0 - smoothstep(y_bot_vis - fade_band, y_bot_vis + 0.5 * aa, pos.y);
++    float mouth_fade = mix(1.0, raw_mouth_fade, t_mouth);
++    float end_fade = 1.0 - smoothstep(0.84, 1.0, p);
++    float flight = sin(p * PI);
++
++    vec4 color = vec4(0.0);
++    if (mask > 0.001) {
++        float u = (pos.x - x_left) / span_x;
++        float v = (pos.y - y_top) / span_y;
++        color = sample_smooth(vec2(u, v), span_x, span_y);
++
++        // 2.5D cloth curvature shading: gentle convex shoulder lift & concave neck tuck.
++        float bend_wave = sin(s * 2.0 * PI);
++        float shade = 1.0 - 0.10 * t_bend * smoothstep(0.45, 1.0, s) + 0.03 * t_bend * max(bend_wave, 0.0);
++        color.rgb *= shade;
++        // Subtle specular sheen along the upper shoulder as the sheet bends.
++        float sheen = 0.032 * flight * pow(max(sin(s * PI), 0.0), 2.0) * (1.0 - abs(u - 0.5) * 1.4);
++        color.rgb += vec3(max(sheen, 0.0)) * color.a;
++
++        color *= mask * mouth_fade * end_fade;
++    }
++
++    // Soft curved drop shadow lifted slightly underneath the sheet mid-flight (0 at p=0 and p=1).
++    float sh_strength = 0.22 * flight * end_fade;
++    if (sh_strength > 0.002 && color.a < 0.999) {
++        float sy_pos = pos.y - 8.0 * flight;
++        float sx_l, sx_r, ss, sdwall;
++        genie_walls(sy_pos, chan_y0, chan_h, bx0, bx1, tx, half_dock, t_bend, slide_wall, sx_l, sx_r, ss, sdwall);
++        float sh_sdf = rrect_sdf(vec2(pos.x - sx_l, sy_pos - y_top), vec2(max(sx_r - sx_l, 1.0), vis_h), corner_r);
++        float raw_sh_mouth = 1.0 - smoothstep(y_bot_vis - icon_sz * 0.28, y_bot_vis + 4.0, pos.y);
++        float sh_mouth = mix(1.0, raw_sh_mouth, t_mouth);
++        float sh_a = exp(-max(sh_sdf, 0.0) / (11.0 * flight + 3.0)) * sh_strength * sh_mouth;
++        color = color + vec4(0.0, 0.0, 0.0, sh_a) * (1.0 - color.a);
++    }
++
++    return color;
++}
++
++// Mode 1: macOS Scale Effect — distortion-free curved arc, rounded icon-morph corners, silky supersampling.
++vec4 render_scale(vec2 pos, float p) {
++    float W = max(niri_box_size.x, 1.0);
++    float H = max(niri_box_size.y, 1.0);
++    vec2 center0 = niri_box_loc + niri_box_size * 0.5;
++    float icon_sz = max(niri_icon_size, 24.0);
++
++    float min_sc = clamp(icon_sz * 0.92 / max(W, H), 0.04, 0.24);
++    float pe = smoothstep(0.0, 1.0, p);
++    float sc = mix(1.0, min_sc, pow(max(p, 0.0001), 1.12));
++
++    // Gentle arc: horizontal leads slightly, vertical arcs down smoothly into the icon center.
++    vec2 c_now = vec2(
++        mix(center0.x, niri_target.x, pe),
++        mix(center0.y, niri_target.y, pow(max(p, 0.0001), 1.24))
++    );
++    vec2 cur_size = max(niri_box_size * sc, vec2(2.0));
++    vec2 top_left = c_now - cur_size * 0.5;
++
++    if (pos.x < top_left.x - 32.0 || pos.x > top_left.x + cur_size.x + 32.0 ||
++        pos.y < top_left.y - 26.0 || pos.y > top_left.y + cur_size.y + 38.0) {
++        return vec4(0.0);
++    }
++
++    float flight = sin(p * PI);
++    // Subtle 3D forward-diving perspective taper without distorting readability.
++    float v_raw = (pos.y - top_left.y) / cur_size.y;
++    float taper = 1.0 - 0.055 * flight * (clamp(v_raw, 0.0, 1.0) - 0.5);
++    float eff_w = max(cur_size.x * taper, 2.0);
++    float eff_x0 = c_now.x - eff_w * 0.5;
++
++    float aa = 1.0 / max(niri_scale, 1.0);
++    float corner_r = mix(10.0 * smoothstep(0.02, 0.18, p), min(eff_w, cur_size.y) * 0.26, p);
++    float sdf = rrect_sdf(vec2(pos.x - eff_x0, pos.y - top_left.y), vec2(eff_w, cur_size.y), corner_r);
++    float mask = 1.0 - smoothstep(-0.48 * aa, 0.48 * aa, sdf);
++    float end_fade = 1.0 - smoothstep(0.78, 1.0, p);
++
++    vec4 color = vec4(0.0);
++    if (mask > 0.001) {
++        vec2 uv = vec2((pos.x - eff_x0) / eff_w, v_raw);
++        color = sample_smooth(uv, eff_w, cur_size.y);
++        // Subtle crisp glass rim highlight mid-flight.
++        float rim = smoothstep(-2.2 * aa, -0.3 * aa, sdf) * 0.09 * flight;
++        color.rgb += vec3(rim) * color.a;
++        color *= mask * end_fade;
++    }
++
++    float sh_strength = 0.26 * flight * end_fade;
++    if (sh_strength > 0.002 && color.a < 0.999) {
++        float sh_sdf = rrect_sdf(vec2(pos.x - eff_x0, pos.y - top_left.y - 10.0 * flight), vec2(eff_w, cur_size.y), corner_r);
++        float sh_a = exp(-max(sh_sdf, 0.0) / (13.0 * flight + 3.0)) * sh_strength;
++        color = color + vec4(0.0, 0.0, 0.0, sh_a) * (1.0 - color.a);
++    }
++
++    return color;
++}
++
++// Mode 2: Archipel Liquid Drop — melts into an elastic luminous droplet with glass refraction & rim sheen.
++vec4 render_drop(vec2 pos, float p) {
++    float W = max(niri_box_size.x, 1.0);
++    float H = max(niri_box_size.y, 1.0);
++    vec2 center0 = niri_box_loc + niri_box_size * 0.5;
++    float icon_sz = max(niri_icon_size, 24.0);
++    float flight = sin(p * PI);
++
++    // Volume-preserving elastic teardrop stretch mid-flight.
++    float stretch_y = 1.0 + 0.22 * flight;
++    float squash_x = inversesqrt(stretch_y);
++
++    // Morph aspect ratio smoothly from window rectangle into a round droplet matching the dock icon.
++    float drop_t = smoothstep(0.08, 0.88, p);
++    float w_target = icon_sz * 0.92;
++    float h_target = icon_sz * 0.92;
++    float cur_w = max(mix(W, w_target, pow(max(p, 0.0001), 0.95)) * squash_x, 2.0);
++    float cur_h = max(mix(H, h_target, pow(max(p, 0.0001), 1.08)) * stretch_y, 2.0);
++
++    vec2 c_now = vec2(
++        mix(center0.x, niri_target.x, smoothstep(0.0, 0.95, p)),
++        mix(center0.y, niri_target.y, pow(max(p, 0.0001), 1.28))
++    );
++    vec2 top_left = c_now - vec2(cur_w, cur_h) * 0.5;
++
++    if (pos.x < top_left.x - 34.0 || pos.x > top_left.x + cur_w + 34.0 ||
++        pos.y < top_left.y - 28.0 || pos.y > top_left.y + cur_h + 40.0) {
++        return vec4(0.0);
++    }
++
++    float aa = 1.0 / max(niri_scale, 1.0);
++    float max_r = 0.5 * min(cur_w, cur_h);
++    float corner_r = mix(10.0 * smoothstep(0.02, 0.18, p), max_r, smoothstep(0.05, 0.72, p));
++    float sdf = rrect_sdf(pos - top_left, vec2(cur_w, cur_h), corner_r);
++    float mask = 1.0 - smoothstep(-0.48 * aa, 0.48 * aa, sdf);
++    float end_fade = 1.0 - smoothstep(0.80, 1.0, p);
++
++    vec4 color = vec4(0.0);
++    if (mask > 0.001) {
++        vec2 uv = (pos - top_left) / vec2(cur_w, cur_h);
++        // Subtle thick-glass droplet lens refraction near the rounded rim.
++        vec2 centered = uv - vec2(0.5);
++        float r2 = dot(centered, centered);
++        float refract_k = 0.16 * drop_t * flight;
++        vec2 uv_bend = vec2(0.5) + centered * (1.0 - refract_k * r2);
++
++        color = sample_smooth(uv_bend, cur_w, cur_h);
++
++        // Luminous glass rim & subtle top-left specular crescent.
++        float rim_band = smoothstep(-5.5 * aa, -0.4 * aa, sdf);
++        float top_light = clamp(0.65 - (uv.x * 0.45 + uv.y * 0.75), 0.0, 1.0);
++        vec3 tint_rim = mix(vec3(0.82, 0.92, 1.0), vec3(1.0, 0.95, 1.0), uv.x);
++        color.rgb += tint_rim * (rim_band * (0.14 + 0.24 * top_light) * flight) * color.a;
++        // Soft glossy highlight bubble near top of droplet.
++        float spec = exp(-dot((uv - vec2(0.36, 0.22)) * vec2(2.6, 3.4), (uv - vec2(0.36, 0.22)) * vec2(2.6, 3.4)));
++        color.rgb += vec3(0.14 * spec * drop_t * flight) * color.a;
++
++        color *= mask * end_fade;
++    }
++
++    float sh_strength = 0.24 * flight * end_fade;
++    if (sh_strength > 0.002 && color.a < 0.999) {
++        float sh_sdf = rrect_sdf(pos - top_left - vec2(0.0, 11.0 * flight), vec2(cur_w, cur_h), corner_r);
++        float sh_a = exp(-max(sh_sdf, 0.0) / (14.0 * flight + 3.0)) * sh_strength;
++        color = color + vec4(0.0, 0.0, 0.0, sh_a) * (1.0 - color.a);
++    }
++
++    return color;
++}
++
++void main() {
++    float p = clamp(niri_progress, 0.0, 1.0);
++    vec2 pos = niri_area_loc + niri_v_coords * niri_area_size;
++
++    vec4 color;
++    if (niri_style < 0.5) {
++        color = render_genie(pos, p);
++    } else if (niri_style < 1.5) {
++        color = render_scale(pos, p);
++    } else {
++        color = render_drop(pos, p);
++    }
++
++    color *= niri_alpha;
++
++#if defined(DEBUG_FLAGS)
++    if (niri_tint == 1.0)
++        color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
++#endif
++
++    gl_FragColor = color;
++}
+diff --git a/src/render_helpers/shaders/mod.rs b/src/render_helpers/shaders/mod.rs
+index da7674c4..e4b7a23c 100644
+--- a/src/render_helpers/shaders/mod.rs
++++ b/src/render_helpers/shaders/mod.rs
+@@ -19,6 +19,7 @@ pub struct Shaders {
+     pub fuse: Option<GlesTexProgram>,
+     pub resize: Option<ShaderProgram>,
+     pub wobble: Option<ShaderProgram>,
++    pub minimize: Option<ShaderProgram>,
+     pub gradient_fade: Option<GlesTexProgram>,
+     pub blur: Option<BlurProgram>,
+     pub custom_resize: RefCell<Option<ShaderProgram>>,
+@@ -34,6 +35,7 @@ pub enum ProgramType {
+     Close,
+     Open,
+     Wobble,
++    Minimize,
+ }
+ 
+ impl Shaders {
+@@ -213,6 +215,26 @@ impl Shaders {
+         })
+         .ok();
+ 
++        let minimize = ShaderProgram::compile(
++            renderer,
++            include_str!("minimize.frag"),
++            &[
++                UniformName::new("niri_area_loc", UniformType::_2f),
++                UniformName::new("niri_area_size", UniformType::_2f),
++                UniformName::new("niri_box_loc", UniformType::_2f),
++                UniformName::new("niri_box_size", UniformType::_2f),
++                UniformName::new("niri_target", UniformType::_2f),
++                UniformName::new("niri_icon_size", UniformType::_1f),
++                UniformName::new("niri_progress", UniformType::_1f),
++                UniformName::new("niri_style", UniformType::_1f),
++            ],
++            &["niri_tex"],
++        )
++        .map_err(|err| {
++            warn!("error compiling minimize shader: {err:?}");
++        })
++        .ok();
++
+         let resize = compile_resize_program(renderer, include_str!("resize.frag"))
+             .map_err(|err| {
+                 warn!("error compiling resize shader: {err:?}");
+@@ -244,6 +266,7 @@ impl Shaders {
+             fuse,
+             resize,
+             wobble,
++            minimize,
+             gradient_fade,
+             blur,
+             custom_resize: RefCell::new(None),
+@@ -298,6 +321,7 @@ impl Shaders {
+             ProgramType::Close => self.custom_close.borrow().clone(),
+             ProgramType::Open => self.custom_open.borrow().clone(),
+             ProgramType::Wobble => self.wobble.clone(),
++            ProgramType::Minimize => self.minimize.clone(),
+         }
+     }
+ }
+diff --git a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
+index b7cc82c1..19fffd6b 100644
+--- a/src/ui/hotkey_overlay.rs
++++ b/src/ui/hotkey_overlay.rs
+@@ -533,6 +533,9 @@ fn action_name(action: &Action) -> String {
+         Action::ConsumeOrExpelWindowLeft => String::from("Consume or Expel Window Left"),
+         Action::ConsumeOrExpelWindowRight => String::from("Consume or Expel Window Right"),
+         Action::ToggleWindowFloating => String::from("Move Window Between Floating and Tiling"),
++        Action::MinimizeWindow => String::from("Minimize Focused Window"),
++        Action::UnminimizeWindow => String::from("Restore Last Minimized Window"),
++        Action::ToggleWindowMinimized => String::from("Toggle Window Minimized"),
+         Action::SwitchFocusBetweenFloatingAndTiling => {
+             String::from("Switch Focus Between Floating and Tiling")
+         }

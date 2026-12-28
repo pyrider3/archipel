@@ -418,7 +418,8 @@ class Center:
         tx = cx - 10 - tw_
         on = clamp(self.dnd_knob.x)
         rrect(cr, tx, cy, tw_, th_, 17)
-        cr.set_source_rgba(*mix(mix(th.bg, th.text, .14), th.accent, on), 1)
+        track_off = (.18, .19, .23) if (gfx.is_glass() and not gfx.paper()) else mix(th.bg, th.text, .14)
+        cr.set_source_rgba(*mix(track_off, th.accent, on), 1)
         cr.fill()
         kx = tx + 17 + (tw_ - 34) * on
         cr.arc(kx, cy + 17, 13 + .8 * math.sin(on * math.pi), 0, gfx.TAU)

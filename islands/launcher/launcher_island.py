@@ -653,14 +653,17 @@ class Launcher:
 
     @staticmethod
     def light():
-        return gfx.style() == 'liquid' and gfx._liq['src'] is not None and bool(gfx._liq['light'])
+        return gfx.is_light()
+
+    def _st(self):
+        return (gfx.style(), bool(gfx.paper()))
 
     def shadow(self, s, x, y, w, h, r):
         """The soft shadow, drawn once for a small box: its corners stay, its sides are stretched. (The one of GTK's OpenGL
         renderer has seams beside the corners.)"""
         m, c = 40.0, round(min(r + 14, h / 2 - 1))
         whole = 2 * (m + c) + 8
-        t, tw, th = self.plate(('shadow', round(r), c, gfx.style()), whole, whole, lambda cr: gfx.shadow(cr, m, m, whole - 2 * m, whole - 2 * m, r, 1.3, 9) or cut_out(cr, m, m, whole - 2 * m, whole - 2 * m, r))
+        t, tw, th = self.plate(('shadow', round(r), c, self._st()), whole, whole, lambda cr: gfx.shadow(cr, m, m, whole - 2 * m, whole - 2 * m, r, 1.3, 9) or cut_out(cr, m, m, whole - 2 * m, whole - 2 * m, r))
         cut = (0, m + c, m + c + 8, whole)
         across, down = (x - m, x + c, x + w - c, x + w + m), (y - m, y + c, y + h - c, y + h + m)
         for i in range(3):
@@ -676,7 +679,7 @@ class Launcher:
     def words_plate(self, text, size, bold, ink, a=1.0):
         lay = gfx.text_layout(text, size, bold)
         w, h = gfx.text_size(lay)
-        return self.plate(('words', text, size, bold, ink, a, gfx.style()), w + 2, h, lambda cr: gfx.draw_layout_raw(cr, lay, 1, 0, (*ink, a)))
+        return self.plate(('words', text, size, bold, ink, a, self._st()), w + 2, h, lambda cr: gfx.draw_layout_raw(cr, lay, 1, 0, (*ink, a)))
 
     def paint(self, s):
         a = clamp(self.here.x)
@@ -694,10 +697,12 @@ class Launcher:
         lens = self.lens.set(x, y, w, h, r, a)                # niri draws the glass, right behind this picture
         body = (None, 0, 0, True) if lens else gfx.pane(x, y, w, h, r)
         if body is None:
-            self.fill(s, x, y, w, h, r, (.016, .016, .022, 1))
+            lt = self.light()
+            bg = THEME.bg if sum(THEME.bg) > .03 else (.016, .016, .022)
+            self.fill(s, x, y, w, h, r, (*bg, 1))
             c = Gdk.RGBA()
-            c.red = c.green = c.blue = 1
-            c.alpha = .07
+            c.red = c.green = c.blue = 0 if lt else 1
+            c.alpha = .10 if lt else .07
             s.append_border(shape, [1] * 4, [c] * 4)
         elif body[3] and not lens:
             s.append_texture(body[0], rect(x - 2, y - 2, body[1], body[2]))
@@ -835,7 +840,7 @@ class Launcher:
 
     def label(self, text, marks, size, width):
         """The name in one line, what was typed in it bold."""
-        clear = gfx.style() == 'liquid'
+        clear = gfx.style() == 'liquid' and not gfx.paper()
         key = (text, marks, size, int(width), clear)
         lay = self.labels.get(key)
         if lay is None:
@@ -866,7 +871,7 @@ class Launcher:
 
     def row_plate(self, r, ink, own, sure):
         h = r.hit
-        key = ('row', h.key, h.title, h.sub, h.marks, ink, own, sure, gfx.style())
+        key = ('row', h.key, h.title, h.sub, h.marks, ink, own, sure, self._st())
         if self.spent > .006 and (key, self.k) not in self.plates:    # enough new ones for this picture: until the next one
             self.more = True                                          # the row looks as it did before
             return r.last.get((own, ink))
@@ -917,7 +922,8 @@ class Launcher:
     def draw_app(self, s, r, near, y):
         """A program with its name below, for the empty field."""
         k = clamp(near * 1.6)
-        pic = self.plate(('app', r.hit.key, gfx.style()), 48, 48, lambda cr: self.picture(cr, r.hit, 24, 24, 46, (1, 1, 1)))
+        lt = self.light()
+        pic = self.plate(('app', r.hit.key, self._st(), lt), 48, 48, lambda cr: self.picture(cr, r.hit, 24, 24, 46, INK if lt else (1, 1, 1)))
         size = 1 + .07 * near
         s.save()
         s.translate(point(r.x + r.w / 2, y + 34 - 1.5 * near))
@@ -928,15 +934,16 @@ class Launcher:
         tw = min(r.w - 10, gfx.text_size(lay)[0])
 
         def name(ink):
-            return self.plate(('name', r.hit.title, ink, gfx.style()), r.w, 18, lambda cr: gfx.draw_layout_raw(cr, lay, (r.w - tw) / 2, 0, (*ink, .92)))
+            return self.plate(('name', r.hit.title, ink, self._st()), r.w, 18, lambda cr: gfx.draw_layout_raw(cr, lay, (r.w - tw) / 2, 0, (*ink, .92)))
         self.both(s, lerp(self.ink(r.x + 4, y + 62, r.w - 8, 16), gfx.shade(), k), name, r.x, y + 63)
 
     def draw_sign(self, s, r, near, y):
+        lt = self.light()
         def draw(cr):
             lay = gfx.text_layout(r.hit.sign, 29)
             tw, th = gfx.text_size(lay)
-            gfx.draw_layout_raw(cr, lay, (r.w - tw) / 2, (r.h - th) / 2, (1, 1, 1, 1))
-        t, w, h = self.plate(('sign', r.hit.sign), r.w, r.h, draw)
+            gfx.draw_layout_raw(cr, lay, (r.w - tw) / 2, (r.h - th) / 2, (*(INK if lt else (1, 1, 1)), 1))
+        t, w, h = self.plate(('sign', r.hit.sign, lt), r.w, r.h, draw)
         size = .92 + .10 * near
         s.save()
         s.translate(point(r.x + r.w / 2, y + r.h / 2))
@@ -970,7 +977,7 @@ class Launcher:
                 ow, oh = gfx.text_size(one)
                 gfx.draw_layout_raw(cr, one, 9, 13 - oh / 2, (*ink, 1))
                 gfx.draw_layout_raw(cr, two, 15 + ow, 13 - gfx.text_size(two)[1] / 2, (*ink, .74))
-            self.both(s, level, lambda ink: self.plate(('hint', sign, ink, gfx.style()), w, 26, lambda cr: draw(cr, ink)), x, top + y, a)
+            self.both(s, level, lambda ink: self.plate(('hint', sign, ink, self._st()), w, 26, lambda cr: draw(cr, ink)), x, top + y, a)
 
 
 if __name__ == '__main__':

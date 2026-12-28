@@ -71,10 +71,11 @@ class Overlay(Hub):
         px, py = (W - pw) / 2, 4
         a = clamp(mx * 1.4)
         c.push_group()
+        light_bar = (.2126 * text[0] + .7152 * text[1] + .0722 * text[2]) < .5
         self.rr(c, px, py, pw, ph, ph / 2)
-        c.set_source_rgb(*BLACK)
+        c.set_source_rgb(*((.97, .97, .98) if light_bar else BLACK))
         c.fill_preserve()
-        c.set_source_rgba(1, 1, 1, .09)
+        c.set_source_rgba(*((0, 0, 0, .12) if light_bar else (1, 1, 1, .09)))
         c.set_line_width(1)
         c.stroke()
         if mx > .55:

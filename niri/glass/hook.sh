@@ -11,13 +11,13 @@ if declare -f prepare build >/dev/null; then
     eval "_glass_was_$(declare -f build)"
 
     # Undo what is left of the last build first, or git cannot take in the new version.
-    _glass_clean() { git reset -q --hard && git clean -fdq src resources; }
+    _glass_clean() { git reset -q --hard && git clean -fdq src resources niri-ipc niri-config; }
 
     # Put one patch in; if it was made for a slightly different version, git may move it.
     _glass_put() {
         if git apply --check "$_glass_dir/$1" 2>/dev/null; then git apply "$_glass_dir/$1"; return; fi
         local ok=1
-        git add -A src resources                        # --3way compares with the index
+        git add -A src resources niri-ipc niri-config   # --3way compares with the index
         git apply --3way --check "$_glass_dir/$1" 2>/dev/null && git apply --3way "$_glass_dir/$1" && ok=0
         git reset -q
         return $ok
@@ -43,6 +43,10 @@ if declare -f prepare build >/dev/null; then
         if [ -f "$_glass_dir/fuse.patch" ]; then
             if _glass_put fuse.patch; then touch "$srcdir/physics-in"       # what has to go again if it does not build
             else _glass_say "building niri with glass that does not melt (the patch for that does not fit this version)" patched; fi
+        fi
+        if [ -f "$_glass_dir/minimize.patch" ]; then
+            if _glass_put minimize.patch; then _glass_say "building niri with same-frame glass, physics and native minimize" patched; touch "$srcdir/physics-in"
+            else _glass_say "building niri without native minimize (minimize.patch does not fit this version)" patched; fi
         fi
         return 0
     }

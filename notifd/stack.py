@@ -455,12 +455,15 @@ class Stack:
                     cr.new_path()
                     gfx.draw_layout(cr, lay, x + 13, 4 + (28 - gfx.text_size(lay)[1]) / 2, (*((1, 1, 1) if on else words), 1))
                     continue
-                cr.set_source_rgba(*((.16, .16, .17) if hot else (0, 0, 0)), 1)
-                cr.fill_preserve()
-                cr.set_source_rgba(*(th.accent if on else th.text), .35 if on else .12)
+                if gfx.is_glass():
+                    gfx.glass_flat(cr, .72 if hot else .60, rim=True)
+                else:
+                    cr.set_source_rgba(*(th.card_hi if hot else th.bg), 1)
+                    cr.fill_preserve()
+                cr.set_source_rgba(*(th.accent if on else words), .35 if on else .14)
                 cr.set_line_width(1)
                 cr.stroke()
-                gfx.draw_layout(cr, lay, x + 13, 4 + (28 - gfx.text_size(lay)[1]) / 2, (*(th.accent if on else th.text), .95))
+                gfx.draw_layout(cr, lay, x + 13, 4 + (28 - gfx.text_size(lay)[1]) / 2, (*(th.accent if on else words), .95))
             title = gfx.text_layout(self._title(), 13, True)
             cr.pop_group_to_source()
             cr.paint_with_alpha(ha)
@@ -469,8 +472,14 @@ class Stack:
             cr.push_group()
             if not glass:
                 rrect(cr, PADX, 4, tw, 28, 14)
-                cr.set_source_rgba(0, 0, 0, 1)
-                cr.fill()
+                if gfx.is_glass():
+                    gfx.glass_flat(cr, .62, rim=True)
+                else:
+                    cr.set_source_rgba(*th.bg, 1)
+                    cr.fill_preserve()
+                cr.set_source_rgba(*words, .14)
+                cr.set_line_width(1)
+                cr.stroke()
             gfx.draw_layout(cr, title, PADX + 13, 4 + (28 - gfx.text_size(title)[1]) / 2, (*words, .95))
             cr.pop_group_to_source()
             cr.paint_with_alpha(ha)
@@ -521,9 +530,9 @@ class Stack:
         elif gfx.is_glass():
             gfx.glass_flat(cr, rim=crit)
         else:
-            cr.set_source_rgba(0, 0, 0, 1)
+            cr.set_source_rgba(*(th.card if hov else th.bg), 1)
             cr.fill_preserve()
-        cr.set_source_rgba(*(th.danger if crit else th.text), .40 if crit else .12)
+        cr.set_source_rgba(*(th.danger if crit else words), .40 if crit else .14)
         cr.set_line_width(1)
         cr.stroke()
         gfx.draw_layout(cr, it.l_app, x0 + 18, y0 + 14, (*words, .55))
@@ -559,7 +568,7 @@ class Stack:
         hov = self._card_at(self.pointer) is c
         xhot = hov and self._on_close(c, self.pointer)
         glass = gfx.joined()
-        key = (hov, xhot, gfx.ago(n.ts), th.bg, self._words(), n.id, n.summary)
+        key = (hov, xhot, gfx.ago(n.ts), th.bg, self._words(), bool(glass), gfx.is_glass(), n.id, n.summary)
         if c.cache is None or c.cache_key != key:
             c.cache, c.cache_key = self._render_card(c, hov, xhot), key
         cr.save()

@@ -235,7 +235,7 @@ class Deck:
         at = ids.index(here['id'])
         inside = {i: [] for i in ids}
         for v in news.windows.values():
-            if v.get('workspace_id') in inside:
+            if v.get('workspace_id') in inside and not v.get('is_minimized'):
                 inside[v['workspace_id']].append(v)
         self.windows = {v['id']: v for rows in inside.values() for v in rows}
         was, order = (self.current, self.order), [(w['id'], w.get('active_window_id')) for w in spaces]
