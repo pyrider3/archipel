@@ -549,7 +549,9 @@ def page_switch(app):
 
     def ensure(v):
         if v != 'niri':                                    # it ends itself when neither is wanted; a second one ends at once
-            start(['python3', str(here / 'islands/kit/run.py'), str(here / 'islands/switch/switch_island.py')])
+            ans = B._host_query({'cmd': 'ensure', 'name': 'switch'}, 'gl_host')
+            if not (ans and ans.get('ok')):
+                start(['python3', str(here / 'islands/kit/run.py'), str(here / 'islands/switch/switch_island.py')])
 
     def mod_style_get():
         return B.ncfg_get('switch.style', 'panel')

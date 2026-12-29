@@ -28,6 +28,7 @@ def start():
     import gi
     for n, v in (('Gtk', '4.0'), ('Gdk', '4.0'), ('Gsk', '4.0'), ('Graphene', '1.0'), ('Gtk4LayerShell', '1.0')):
         gi.require_version(n, v)
+    from gi.repository import Gtk4LayerShell  # noqa: F401  (marks layer-shell loaded so hosted islands never re-exec)
 
 
 RUN = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid())) / 'archipel'
@@ -80,11 +81,20 @@ def run_app(name, make):
     app.run([])
 
 
+_css_seen = set()
+
+
 def css(text):
+    if text in _css_seen:
+        return
     from gi.repository import Gdk, Gtk
+    disp = Gdk.Display.get_default()
+    if disp is None:
+        return
+    _css_seen.add(text)
     p = Gtk.CssProvider()
     p.load_from_string(text)
-    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+    Gtk.StyleContext.add_provider_for_display(disp, p, Gtk.STYLE_PROVIDER_PRIORITY_USER)
 
 
 def layer(app, name, edges='', level='OVERLAY', keys='NONE', zone=-1, clicks=False):
@@ -92,7 +102,10 @@ def layer(app, name, edges='', level='OVERLAY', keys='NONE', zone=-1, clicks=Fal
     from gi.repository import Gtk
     from gi.repository import Gtk4LayerShell as LS
     css('window.kit { background: transparent; } window.kit-clicks { background: rgba(0,0,0,.004); }')
-    w = Gtk.Window(application=app, decorated=False)
+    real_app = getattr(app, '_real', app)
+    w = Gtk.Window(application=real_app, decorated=False)
+    if hasattr(app, '_track_win'):
+        app._track_win(w)
     w.add_css_class('kit-clicks' if clicks else 'kit')
     LS.init_for_window(w)
     LS.set_layer(w, getattr(LS.Layer, level))
@@ -120,11 +133,22 @@ class Listener:
         from gi.repository import Gio
         path = RUN / (name + '.sock')
         path.unlink(missing_ok=True)
-        self.name, self.heard = name, heard
+        self.name, self.heard, self.path = name, heard, path
         self.service = Gio.SocketService()
         self.service.add_address(Gio.UnixSocketAddress.new(str(path)), Gio.SocketType.STREAM, Gio.SocketProtocol.DEFAULT, None)
         self.service.connect('incoming', self.incoming)
         self.service.start()
+
+    def close(self):
+        try:
+            self.service.stop()
+            self.service.close()
+        except Exception:
+            pass
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def incoming(self, _service, conn, _source):
         from gi.repository import Gio, GLib

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # gtk4-layer-shell must be loaded before libwayland, and GTK's default renderer is extremely slow on this
 # machine (frames take ~1 s); `ngl` runs at normal frame rates. Re-exec once with the right environment.
 _LAYER = '/usr/lib/libgtk4-layer-shell.so'
-if _LAYER not in os.environ.get('LD_PRELOAD', '') and os.path.exists(_LAYER):
+if 'gi.repository.Gtk4LayerShell' not in sys.modules and _LAYER not in os.environ.get('LD_PRELOAD', '') and os.path.exists(_LAYER):
     _env = dict(os.environ, LD_PRELOAD=(_LAYER + ' ' + os.environ.get('LD_PRELOAD', '')).strip())
     _env.setdefault('GSK_RENDERER', 'gl')
     os.execvpe(sys.executable, [sys.executable, str(Path(__file__).resolve().parents[1] / 'islands/kit/run.py')] + sys.argv, _env)
@@ -88,6 +88,17 @@ def guarded(fn):
     return wrapper
 
 
+def _import_sub(name):
+    """Import a notifd submodule with sys.modules['gfx'] pinned to notifd's isolated gfx context."""
+    prev = sys.modules.get('gfx')
+    sys.modules['gfx'] = gfx
+    try:
+        return __import__(name)
+    finally:
+        if prev is not None:
+            sys.modules['gfx'] = prev
+
+
 class Manager:
     def __init__(self, app):
         self.app = app
@@ -115,19 +126,15 @@ class Manager:
     def make_presenter(self, style):
         try:
             if style == 'island':
-                from island import IslandLayer
-                return IslandLayer(self.app, self.invoke_action, self.toast_closed)
+                return _import_sub('island').IslandLayer(self.app, self.invoke_action, self.toast_closed)
             if style == 'frame':
-                from frame_layer import FrameLayer
-                return FrameLayer(self.app, self.invoke_action, self.toast_closed)
+                return _import_sub('frame_layer').FrameLayer(self.app, self.invoke_action, self.toast_closed)
             if style == 'bell':
-                from bell_toasts import BellLayer
-                p = BellLayer(self.app, self.invoke_action, self.toast_closed)
+                p = _import_sub('bell_toasts').BellLayer(self.app, self.invoke_action, self.toast_closed)
                 p.mgr = self
                 return p
             if style == 'capsule':
-                from capsule_notice import CapsuleLayer
-                p = CapsuleLayer(self.app, self.invoke_action, self.toast_closed)
+                p = _import_sub('capsule_notice').CapsuleLayer(self.app, self.invoke_action, self.toast_closed)
                 p.mgr = self
                 return p
         except Exception:
@@ -460,35 +467,43 @@ class ControlService(dbus.service.Object):
         return json.dumps(dict(count=len(self.mgr.history), unread=self.mgr.unread, dnd=self.mgr.dnd))
 
 
+def attach(app):
+    """Mount notifd onto an existing Gtk.Application (shared island host or standalone)."""
+    css = Gtk.CssProvider()
+    css.load_from_string('''
+        window.notifd, window.notifd-center { background: transparent; }
+        window.notifd-catcher { background-color: rgba(0,0,0,.004); transition: background-color 320ms ease; }
+        window.notifd-catcher.dim { background-color: rgba(0,0,0,0.34); }
+    ''')
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    mgr = Manager(app)
+    try:
+        mgr.center = _import_sub('center').Center(app, mgr)
+    except ImportError:
+        log('centre module not available yet')
+    bus = dbus.SessionBus()
+    try:
+        mgr.service = NotifyService(bus, mgr)
+    except dbus.exceptions.NameExistsException:
+        print('another notification daemon already owns org.freedesktop.Notifications', file=sys.stderr)
+        if not getattr(app, '_is_host', False):
+            app.quit()
+        return None
+    mgr.control = ControlService(bus, mgr)
+    if os.environ.get('NOTIFD_DEBUG'):
+        (model.STATE_DIR / 'bus-address').write_text(os.environ.get('DBUS_SESSION_BUS_ADDRESS', ''))
+    log('notifd started')
+    return mgr
+
+
 def main():
     app = Gtk.Application(application_id='dev.pr.notifd', flags=Gio.ApplicationFlags.NON_UNIQUE)
+    holder = []
 
     def on_activate(app):
-        css = Gtk.CssProvider()
-        css.load_from_string('''
-            window.notifd, window.notifd-center { background: transparent; }
-            window.notifd-catcher { background-color: rgba(0,0,0,.004); transition: background-color 320ms ease; }
-            window.notifd-catcher.dim { background-color: rgba(0,0,0,0.34); }
-        ''')
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
-                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        mgr = Manager(app)
-        try:
-            from center import Center
-            mgr.center = Center(app, mgr)
-        except ImportError:
-            log('centre module not available yet')
-        bus = dbus.SessionBus()
-        try:
-            mgr.service = NotifyService(bus, mgr)
-        except dbus.exceptions.NameExistsException:
-            print('another notification daemon already owns org.freedesktop.Notifications', file=sys.stderr)
-            app.quit()
-            return
-        mgr.control = ControlService(bus, mgr)
-        if os.environ.get('NOTIFD_DEBUG'):
-            (model.STATE_DIR / 'bus-address').write_text(os.environ.get('DBUS_SESSION_BUS_ADDRESS', ''))
-        log('notifd started')
+        if not holder:
+            holder.append(attach(app))
 
     app.connect('activate', on_activate)
     app.hold()

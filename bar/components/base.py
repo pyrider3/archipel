@@ -13,8 +13,52 @@ from live import vol
 from stream import Stream
 
 PLUGINS = HERE.parent / 'islands'
+_HOST_ARGV = ('python3', str(PLUGINS / 'host.py'))
+_GL_HOST_ARGV = ('python3', str(PLUGINS / 'gl_host.py'))
+_HOSTED_ISLANDS = frozenset({
+    'clock_island.py', 'notion_island.py', 'media_island.py',
+    'tray_island.py', 'status_island.py', 'grok_island.py', 'notifd.py',
+})
 _children = []
 _spawned = {}                 # argv -> monotonic time of the last start, shared by all monitors
+
+
+def lock_held(name):
+    """True while `RUN/<name>.lock` is held by a running process."""
+    import fcntl
+    run = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid())) / 'archipel'
+    try:
+        with open(run / (name + '.lock'), 'a') as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
+def host_running(name='host'):
+    """True when the unified island host is active or was spawned within the last 8 s."""
+    argv = _GL_HOST_ARGV if name == 'gl_host' else _HOST_ARGV
+    return lock_held(name) or (time.monotonic() - _spawned.get(argv, -1e9) < 8.0)
+
+
+def ensure_host(name='host'):
+    """Start the unified Cairo (`host`) or hardware-GL (`gl_host`) island host if not running."""
+    argv = _GL_HOST_ARGV if name == 'gl_host' else _HOST_ARGV
+    if not host_running(name):
+        spawn_once(list(argv), 8)
+
+
+def ensure_island(bar_host, script_path, gap=6):
+    """Ensure a bar island is running: hosted inside islands/host.py when Archipel runs alone, standalone otherwise."""
+    p = Path(script_path)
+    if p.name in _HOSTED_ISLANDS and not getattr(bar_host, 'other_shell', False):
+        if not getattr(bar_host, 'known', False):
+            return                               # wait one tick for other_shell probe so we don't race-spawn standalone
+        ensure_host('host')
+        return
+    spawn_once(['python3', p], gap)
 
 
 def spawn(argv):
@@ -172,7 +216,7 @@ class CanvasComponent(Component):
         if self.canvas and (gone or wall - self.number(self.status.get('updated')) > 3):
             spawn_once(self.canvas_argv(), 5)
         if self.island and wall - self.number(read_json(vol(self.path / self.alive_file)).get('t')) > 4:
-            spawn_once(['python3', self.dir / self.island], 6)
+            ensure_island(self.bar.host, self.dir / self.island, 6)
 
     @staticmethod
     def number(v):

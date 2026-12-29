@@ -39,20 +39,35 @@ class Niri:
 
     def __init__(self, changed):
         self.windows, self.spaces, self.changed = {}, {}, changed
+        self._stopped = False
+        self._sock = None
         threading.Thread(target=self.listen, daemon=True).start()
 
+    def stop(self):
+        self._stopped = True
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+
     def listen(self):
-        while True:
+        while not self._stopped:
             try:
                 with socket.socket(socket.AF_UNIX) as c:
+                    self._sock = c
                     c.connect(os.environ['NIRI_SOCKET'])
                     c.sendall(b'"EventStream"\n')
                     for line in c.makefile():
+                        if self._stopped:
+                            break
                         e = json.loads(line)
                         GLib.idle_add(self.event, e)
             except (OSError, ValueError, KeyError):
                 pass
-            time.sleep(2)
+            self._sock = None
+            if not self._stopped:
+                time.sleep(2)
 
     def event(self, e):
         name, v = next(iter(e.items()))
@@ -177,8 +192,19 @@ class Dock:
         GLib.timeout_add(300, self.wanted)
 
     # ------------------------------------------------------------------- state
+    def stop(self):
+        self._stopped = True
+        self._clear_icons()
+        if hasattr(self, 'niri'):
+            self.niri.stop()
+        if self.glass:
+            gfx.glass_gone()
+            self.glass = False
+
     def wanted(self):
         """Switched off: go at once; also apply dock option & live style changes promptly."""
+        if getattr(self, '_stopped', False):
+            return False
         if kit.option('dock.enabled', False):
             self.place()
             old_st = (THEME.bg, THEME.text, gfx.style(), bool(gfx.paper()), gfx.shade())
@@ -190,13 +216,15 @@ class Dock:
                 self.da.queue_draw()
                 self.frames.wake()
             return True
-        self._clear_icons()
+        self.stop()
         self.app.quit()
         return False
 
     def look(self):
+        if getattr(self, '_stopped', False):
+            return False
         if not kit.option('dock.enabled', False):
-            self._clear_icons()
+            self.stop()
             self.app.quit()
             return False
         threading.Thread(target=self.look_at_screen, daemon=True).start()

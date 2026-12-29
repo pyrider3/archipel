@@ -28,6 +28,7 @@ CHECK_EVERY = 5.0
 MIN_GAP = 120.0
 MAX_PER_HOUR = 3
 NOTIFD_MAX_MB = 400
+HOST_MAX_MB = 600
 NOTIFD_QUIET = 600.0          # only recycle notifd after this long without a new notification
 
 
@@ -56,14 +57,16 @@ def bar_running():
 
 
 def notifd_rss_mb():
-    for pid, cmd in B._procs():
-        if B._proc_pids('notifd/notifd.py', [(pid, cmd)]):
+    procs = B._procs()
+    for pat, limit in (('notifd/notifd.py', NOTIFD_MAX_MB), ('islands/host.py', HOST_MAX_MB)):
+        pids = B._proc_pids(pat, procs)
+        if pids:
             try:
-                pages = int(open('/proc/%d/statm' % pid).read().split()[1])
-                return pages * os.sysconf('SC_PAGE_SIZE') / 1048576
+                pages = int(open('/proc/%d/statm' % pids[0]).read().split()[1])
+                return pages * os.sysconf('SC_PAGE_SIZE') / 1048576, limit
             except OSError:
-                return 0.0
-    return 0.0
+                return 0.0, limit
+    return 0.0, NOTIFD_MAX_MB
 
 
 def notifd_quiet_for():
@@ -117,10 +120,10 @@ def main():
                     history[cid].append(time.time())
                     bad_streak[cid] = 0
                     recovered.append((cid, detail))
-                # notifd slowly grows over days: recycle it while nothing is happening
-                mb = notifd_rss_mb()
-                if mb > NOTIFD_MAX_MB and notifd_quiet_for() > NOTIFD_QUIET:
-                    log('recycling notifd at %.0f MB' % mb)
+                # notifd (or unified Cairo host) slowly grows over days: recycle it while nothing is happening
+                mb, limit = notifd_rss_mb()
+                if mb > limit and notifd_quiet_for() > NOTIFD_QUIET:
+                    log('recycling notifd at %.0f MB (limit %d MB)' % (mb, limit))
                     B.restart_component('notifd')
         except Exception as e:                       # never die: a broken check just waits for the next round
             log('check failed: %r' % (e,))

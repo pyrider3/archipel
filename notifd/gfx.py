@@ -688,6 +688,7 @@ def initial(name):
 # ======================================================================= styles
 # One switch (~/.local/state/desk-style/style.json) for every island: black, clear refracting glass, or Material.
 STYLE_FILE = M.STYLE_FILE
+_SURFACE_PART = None
 _style = {'t': 0.0, 'mt': None, 'v': 'black', 'bend': 1.0, 'solid': False, 'paper': None}
 _glass = {'ox': 0.0, 'oy': 0.0}
 
@@ -707,7 +708,7 @@ def style(force=False):
                 if not isinstance(d, dict):
                     d = {}
                 bend = d.get('bend', 100)
-                _style['v'] = M.style_of(None, d)
+                _style['v'] = M.style_of(_SURFACE_PART, d)
                 _style['bend'] = clamp(bend / 100, 0, 2.5) if isinstance(bend, (int, float)) else 1.0
         except (OSError, ValueError):
             _style['v'] = 'black'
@@ -747,7 +748,7 @@ def _set_paper():
     """Material on or off, light or dark."""
     was, now = _style['paper'], None
     if _style['v'] == 'material':
-        _on, dark, own = M.look()
+        _on, dark, own = M.look(_SURFACE_PART)
         dark = _island_dark_override(dark)
         source = own or _source()
         now = M.roles(M.from_hex(source), dark) if source else M.roles((.21, .52, .89), dark)
@@ -1795,6 +1796,21 @@ _pane = {'surf': None, 'texture': None, 'key': None}
 _lens_lib = {'lib': None, 'tried': False, 'at': -9.0, 'fade': [], 'now': None, 'bare': False}
 _BAR_AWAY = Path(os.environ.get('XDG_RUNTIME_DIR', '/tmp')) / 'archipel/hidden'
 _lenses = {}
+_GFX_CODE = None
+
+
+def make_context(part, name=None):
+    """Create an isolated gfx module bound to surface `part` while sharing the process's lens.so & C caches."""
+    global _GFX_CODE
+    import types
+    if _GFX_CODE is None:
+        _GFX_CODE = compile(Path(__file__).read_text(), __file__, 'exec')
+    mod = types.ModuleType('gfx_' + (name or part or 'default'))
+    mod.__file__ = __file__
+    exec(_GFX_CODE, mod.__dict__)
+    mod._SURFACE_PART = part
+    mod._lens_lib = _lens_lib
+    return mod
 
 
 def _lens_start():

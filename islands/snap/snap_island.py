@@ -6,6 +6,7 @@ does Space once a region is chosen, Ctrl+S save, Ctrl+Z undo, Ctrl+Shift+Z redo,
 text), Esc back. reader.py reads and translates. The picture is taken before anything is shown (kit/capture.py).
 """
 import datetime as dt
+import gc
 import json
 import math
 import os
@@ -165,6 +166,7 @@ class View(Gtk.Widget):
 class Snap:
     def __init__(self, app):
         self.app, self.win, self.open, self.used = app, None, False, 0.0
+        self._drop_win = 0
         self.tool, self.color, self.size = 'pen', COLORS[0], SIZES[1]
         self.reader = reader.Reader(self)
         self.lit = dict(words=Spring(0, 22, 1.0), trans=Spring(0, 22, 1.0))      # these two stay on once pressed
@@ -174,6 +176,9 @@ class Snap:
     # ------------------------------------------------------------------- start
     def heard(self, m):
         if not self.open:
+            if self._drop_win:
+                GLib.source_remove(self._drop_win)
+                self._drop_win = 0
             self.open, self.used = True, time.monotonic()
             threading.Thread(target=self.take, args=(m.get('mode') or 'region',), daemon=True).start()
 
@@ -621,8 +626,28 @@ class Snap:
             self.texture = self.shot = None
             self.reader.reset()
             self.open, self.used = False, time.monotonic()
+            if self._drop_win:
+                GLib.source_remove(self._drop_win)
+            self._drop_win = GLib.timeout_add_seconds(3, self._release_window)
             return False
         return not all(s.settled for s in springs + [m.here for m in self.marks]) or self.drawing is not None or self.reader.busy
+
+    def _release_window(self):
+        """Destroy the fullscreen GL swapchain window while idle to free ~75 MB VRAM/RAM."""
+        self._drop_win = 0
+        if not self.open and self.win is not None:
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+            self.win = self.view = self.frames = self.entry = None
+            gc.collect()
+        try:
+            import ctypes
+            ctypes.CDLL(None).malloc_trim(0)
+        except (OSError, AttributeError):
+            pass
+        return False
 
     def paint(self, s, w, h):
         if getattr(self, 'texture', None) is None:

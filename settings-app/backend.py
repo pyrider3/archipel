@@ -1359,16 +1359,50 @@ def _drawn():
     return ('clock_canvas.py', 'bar_canvas.py', 'tray_canvas.py', 'bell_canvas.py', 'ruler.py') + (() if face == 'words' else ('strip_canvas.py',))
 
 
+_HOSTED_SLOTS = {
+    'grok/grok_island.py': 'grok',
+    'status-capsule/status_island.py': 'status',
+    'tray-island/tray_island.py': 'tray',
+    'media-capsule/media_island.py': 'media',
+    'clock-island/clock_island.py': 'clock',
+    'notion-now/notion_island.py': 'notion',
+    'notifd/notifd.py': 'notifd',
+}
+
+
+def _host_query(req, sock_name='host'):
+    import socket
+    sock = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid())) / 'archipel' / (sock_name + '.sock')
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(0.5)
+            s.connect(str(sock))
+            s.sendall((json.dumps(req) + '\n').encode())
+            return json.loads(s.makefile().readline())
+    except (OSError, ValueError):
+        return None
+
+
 def health():
     """{component id: (state, detail)}; state is ok / off / warn."""
     procs, drawn = _procs(), _drawn()
     lay = [n for names in bar_layout().values() for n in names]
+    st = _host_query({'cmd': 'status'}) or {}
+    slots = st.get('slots') if isinstance(st.get('slots'), dict) else {}
     out = {}
     for c in COMPONENTS:
         if c['part'] and c['part'] not in lay:
             out[c['id']] = ('warn', '没有放在栏上')
             continue
-        missing = [p.split('/')[-1] for p in c['procs'] if p.split('/')[-1] not in drawn and not _proc_pids(p, procs)]
+        missing = []
+        for p in c['procs']:
+            if p.split('/')[-1] in drawn:
+                continue
+            slot = _HOSTED_SLOTS.get(p)
+            if slot and slots.get(slot):
+                continue
+            if not _proc_pids(p, procs):
+                missing.append(p.split('/')[-1])
         out[c['id']] = ('off', '后台进程没有运行：' + '、'.join(missing)) if missing else ('ok', '正常运行')
     return out
 
@@ -1381,12 +1415,18 @@ def restart_component(cid):
     if c is None:
         return False
     procs = _procs()
+    restarted_host = False
     for p in c['procs']:
         for pid in _proc_pids(p, procs):
             try:
                 os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
+        slot = _HOSTED_SLOTS.get(p)
+        if slot and not restarted_host:
+            ans = _host_query({'cmd': 'restart', 'name': slot})
+            if ans and ans.get('ok'):
+                restarted_host = bool(ans.get('restarting_host'))
     return True                                  # the bar starts it again within a few seconds
 
 

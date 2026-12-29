@@ -54,6 +54,8 @@ class Osd:
         self.bump, self.muted, self.which = Spring(0, 34, .28), Spring(0, 22, 1.0), Spring(0, 20, 1.0)
         self.kind, self.until, self.t = 'volume', 0.0, 0.0
         self.volume = None
+        self._stopped = False
+        self._proc = None
         threading.Thread(target=self.listen, daemon=True).start()
         self.note = kit.RUN / 'brightness'
         self.note.touch()
@@ -62,24 +64,43 @@ class Osd:
         self.monitor.connect('changed', lambda *_: self.brightness())
         GLib.timeout_add_seconds(2, self.wanted)
 
+    def stop(self):
+        self._stopped = True
+        try:
+            self.monitor.cancel()
+        except Exception:
+            pass
+        if self._proc is not None:
+            try:
+                self._proc.terminate()
+            except OSError:
+                pass
+
     def wanted(self):
+        if self._stopped:
+            return False
         if not kit.option('osd.enabled', True) or framed():
+            self.stop()
             self.app.quit()
+            return False
         return True
 
     # ------------------------------------------------------------------ hearing
     def listen(self):
-        while True:
+        while not self._stopped:
             self.ask(first=True)
             try:
-                p = follow(['pactl', 'subscribe'])
+                p = self._proc = follow(['pactl', 'subscribe'])
                 for line in p.stdout:
+                    if self._stopped:
+                        break
                     if 'on sink #' in line or 'on server' in line:
                         self.ask(first='on server' in line)
                 p.wait()
             except OSError:
                 pass
-            time.sleep(3)
+            if not self._stopped:
+                time.sleep(3)
 
     def ask(self, first=False):
         try:

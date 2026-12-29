@@ -10,7 +10,7 @@ import time
 from gi.repository import Gsk, Gtk, Pango
 
 from components.agenda import Agenda
-from components.base import CanvasComponent, command_file, spawn, spawn_once
+from components.base import CanvasComponent, command_file, ensure_island, spawn, spawn_once
 from components.battery import Battery
 from components.bell import Bell
 from components.clock import Clock
@@ -194,7 +194,7 @@ class Wordy:
             if wall - self.number(self.status.get('updated')) > 4:
                 spawn_once(self.canvas_argv(), 6)
         if self.island and wall - self.number(read_json(vol(self.path / self.alive_file)).get('t')) > 4:
-            spawn_once(['python3', self.dir / self.island], 6)
+            ensure_island(self.bar.host, self.dir / self.island, 6)
 
     def stop(self):
         self.news.ears.discard(self.heard)

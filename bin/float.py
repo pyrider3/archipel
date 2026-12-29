@@ -117,9 +117,11 @@ def dock(floating):
             BEFORE.parent.mkdir(parents=True, exist_ok=True)
             BEFORE.write_text(json.dumps(bool(backend.ncfg_get('dock.enabled', False))))
             backend.ncfg_set('dock.enabled', True)
-            # the bar would start it too, but only looks every few seconds; a second one ends by itself
-            subprocess.Popen(['python3', str(ROOT / 'islands/kit/run.py'), str(ROOT / 'islands/dock/dock_island.py')], start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # Ask the unified Cairo host first for instant startup; fall back to standalone only if host isn't running.
+            ans = backend._host_query({'cmd': 'ensure', 'name': 'dock'})
+            if not (ans and ans.get('ok')):
+                subprocess.Popen(['python3', str(ROOT / 'islands/kit/run.py'), str(ROOT / 'islands/dock/dock_island.py')], start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif BEFORE.exists():
         backend.ncfg_set('dock.enabled', json.loads(BEFORE.read_text()) is True)
         BEFORE.unlink()

@@ -5,6 +5,7 @@ It waits for {"toggle": true}, {"open": "text"} or {"close": true} on RUN/launch
 What can be found is in sources.py. While it waits it also keeps the clipboard's history and the index of files fresh.
 """
 import ctypes
+import gc
 import math
 import signal
 import subprocess
@@ -168,7 +169,22 @@ class Launcher:
         if not self.reload_id:
             self.reload_id = GLib.timeout_add(900, go)
 
+    def stop(self):
+        self._stopped = True
+        if getattr(self, '_trim_id', 0):
+            GLib.source_remove(self._trim_id)
+            self._trim_id = 0
+        if self.watcher and self.watcher.poll() is None:
+            try:
+                self.watcher.terminate()
+            except OSError:
+                pass
+        self.watcher = None
+        self.plates.clear()
+
     def keep(self):
+        if getattr(self, '_stopped', False):
+            return False
         on = kit.option('launcher.enabled', True)             # off: it only stays for as long as it is used
         if not on and not self.is_open and time.monotonic() - max(self.born, self.closed_at) > 60:
             self.app.quit()
@@ -608,8 +624,17 @@ class Launcher:
             self.rows, self.heads, self.text = [], [], ''
             self.scroll.snap(0)
             self.mark.snap(0)
+            if not getattr(self, '_trim_id', 0):
+                self._trim_id = GLib.timeout_add_seconds(60, self._trim_idle)
             return False
         return self.moving or any(r.asked and now - r.asked < 4.2 for r in self.rows) or self.is_open and gfx.flowing()
+
+    def _trim_idle(self):
+        self._trim_id = 0
+        if not self.is_open:
+            self.plates.clear()
+            gc.collect()
+        return False
 
     # ------------------------------------------------------------------ drawing
     # Every row, icon and word is drawn once and kept as a texture; what moves, fades, grows and scrolls is then only put

@@ -19,7 +19,7 @@ _sys.path.append(str(Path(__file__).resolve().parents[2] / 'islands/kit'))
 from live import awake, framed, on_change, through, vol  # noqa: E402
 
 _LAYER = '/usr/lib/libgtk4-layer-shell.so'
-if _LAYER not in os.environ.get('LD_PRELOAD', '') and os.path.exists(_LAYER):
+if 'gi.repository.Gtk4LayerShell' not in sys.modules and _LAYER not in os.environ.get('LD_PRELOAD', '') and os.path.exists(_LAYER):
     _env = dict(os.environ, LD_PRELOAD=(_LAYER + ' ' + os.environ.get('LD_PRELOAD', '')).strip())
     _env.setdefault('GSK_RENDERER', 'gl')
     os.execvpe(sys.executable, [sys.executable, str(Path(__file__).resolve().parents[2] / 'islands/kit/run.py')] + sys.argv, _env)

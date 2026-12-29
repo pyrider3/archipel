@@ -6,6 +6,7 @@ all of them in a row), "flip" (the chosen one in front, the others standing besi
 switch.scope: "all" or "workspace". The keys are in ~/.config/niri/archipel-switch.kdl, which this writes and takes away.
 """
 import ctypes as c
+import gc
 import math
 import mmap
 import os
@@ -248,8 +249,17 @@ class Switch:
         s.connect('scroll', self.scrolled)
         self.field.add_controller(s)
 
+    def stop(self):
+        self._stopped = True
+        try:
+            self.pics.stop()
+        except Exception:
+            pass
+
     def look(self):
         """Has another one been chosen in the settings?"""
+        if getattr(self, '_stopped', False):
+            return False
         want = (style_of('mod'), style_of('alt'))
         if want != self.styles and not self.up:
             self.styles = want
@@ -261,6 +271,8 @@ class Switch:
 
     def warm(self):
         """The icons of what is open are drawn now and then beforehand, one at a time, so that the first time is as quick."""
+        if getattr(self, '_stopped', False):
+            return False
         if not self.up:
             if not self.win.get_realized():                # what the graphics card has to be told once
                 self.win.realize()
@@ -487,13 +499,19 @@ class Switch:
         self.up = self.leaving = False
         self.k.k, self.k.c = 300, 32
         self.win.set_visible(False)
-        self.forget = self.forget or GLib.timeout_add_seconds(600, self.empty)
+        self.forget = self.forget or GLib.timeout_add_seconds(45, self.empty)
 
     def empty(self):
         self.forget = 0
         self.pics.seen.clear()
         self.flats.clear()
         self.cards = []
+        gc.collect()
+        try:
+            import ctypes
+            ctypes.CDLL(None).malloc_trim(0)
+        except (OSError, AttributeError):
+            pass
         return False
 
     # ------------------------------------------------------------------ frames

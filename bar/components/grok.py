@@ -4,7 +4,7 @@ import time
 from gi.repository import GLib, Gsk
 
 import grok_faces as G
-from components.base import CanvasComponent, spawn_once
+from components.base import CanvasComponent, ensure_island, spawn_once
 from draw import point, rect, rgba
 from settings import HERE
 
@@ -53,7 +53,7 @@ class Grok(CanvasComponent):
             except (OSError, ValueError):
                 alive = 0
             if time.time() - alive > 5:
-                spawn_once(['python3', ISLAND / 'grok_island.py'], 8)
+                ensure_island(self.bar.host, ISLAND / 'grok_island.py', 8)
 
     def animate(self):
         global _strip

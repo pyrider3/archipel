@@ -1,7 +1,7 @@
 """Keeps the notification service (notifd/) running, unless another program shows the notifications."""
 from gi.repository import Gio
 
-from components.base import spawn_once
+from components.base import ensure_host, host_running, spawn_once
 from settings import HERE
 
 NAME = 'org.freedesktop.Notifications'
@@ -24,7 +24,11 @@ class Service:
             self.missing = None
             return
         self.missing = self.missing or now
+        if host_running('host'):
+            return                           # unified Cairo host owns notifd
         if now - self.missing >= 1:
+            ensure_host('host')
+        if now - self.missing >= 6 and not host_running('host'):
             spawn_once(['python3', HERE.parent / 'notifd/notifd.py'], 8)
 
     def state(self):

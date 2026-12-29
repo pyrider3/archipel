@@ -18,7 +18,7 @@ import grok_faces as G
 import spectrum
 import stickers as K
 from components.agenda import Agenda
-from components.base import CanvasComponent, Component, command_file, spawn, spawn_once
+from components.base import CanvasComponent, Component, command_file, ensure_island, spawn, spawn_once
 from components.battery import Battery
 from components.bell import Bell
 from components.clock import Clock
@@ -1034,7 +1034,7 @@ class Friends(Plain, Component):
             except (OSError, ValueError):
                 alive = 0
             if time.time() - alive > 5:
-                spawn_once(['python3', HERE / 'grok/grok_island.py'], 8)
+                ensure_island(self.bar.host, HERE / 'grok/grok_island.py', 8)
         if now < self.next_look:
             return
         self.next_look = now + .5

@@ -15,7 +15,7 @@ import traceback
 from pathlib import Path
 
 _LAYER = '/usr/lib/libgtk4-layer-shell.so'
-if _LAYER not in os.environ.get('LD_PRELOAD', '') and os.path.exists(_LAYER):
+if 'gi.repository.Gtk4LayerShell' not in sys.modules and _LAYER not in os.environ.get('LD_PRELOAD', '') and os.path.exists(_LAYER):
     _env = dict(os.environ, LD_PRELOAD=(_LAYER + ' ' + os.environ.get('LD_PRELOAD', '')).strip())
     _env.setdefault('GSK_RENDERER', 'gl')
     os.execvpe(sys.executable, [sys.executable, str(Path(__file__).resolve().parents[2] / 'islands/kit/run.py')] + sys.argv, _env)
@@ -171,7 +171,8 @@ class Island:
         elif cmd == 'refresh':
             self.update()
         elif cmd == 'quit':
-            GLib.timeout_add(20, lambda: self.app.quit())
+            if not getattr(self.app, '_is_host', False):
+                GLib.timeout_add(20, lambda: self.app.quit())
         elif cmd != 'state':
             return dict(error='unknown command')
         return dict(ok=True, open=self.is_open, chat=self.chat is not None)
