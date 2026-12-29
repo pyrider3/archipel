@@ -348,21 +348,25 @@ class WallpaperPage(Page):
         self.app.request_draw()
         return None
 
+    def _we_output(self):
+        return self.st['target'] or (self.outs[0]['name'] if self.outs else 'eDP-1')
+
     def _pick_static(self, key):
         tgt = self.st['target']
+        we_out = self._we_output()
         had_we = bool(self.st['we'])
 
         def work():
-            if had_we:
-                B.we_stop()
-                self.st['we'] = ''
             B.wall_set(key, tgt or None)
+            if had_we:
+                B.we_stop(we_out, next_static=key)
+                self.st['we'] = ''
             self.st['cur'] = key
             self.app.request_draw()
         threading.Thread(target=work, daemon=True).start()
         self.st['cur'] = key
         if had_we:
-            self.app.toast('已停用动态壁纸并切换静态壁纸')
+            self.app.toast('已停用动态壁纸并平滑切换静态壁纸')
         else:
             self.app.toast(('已为 %s 更换壁纸' % tgt) if tgt else '壁纸已更换')
 
@@ -387,28 +391,41 @@ class WallpaperPage(Page):
 
     def _pick_we(self, wid):
         title = next((it['title'] for it in self.we_items if it['id'] == wid), wid)
+        out = self._we_output()
         self.st['we'] = wid
-        self.app.toast('正在应用动态壁纸：%s' % title[:18])
+        self.app.toast('正在平滑切换动态壁纸：%s' % title[:18])
 
         def work():
-            ok = B.we_apply(wid)
-            self.st['we'] = B.we_current() if ok else self.st['we']
-            GLib.idle_add(self.app.toast, '动态壁纸已生效' if ok else '应用失败，请看日志')
+            ok = B.we_apply(wid, out)
+            cur = B.we_current(out)
+            if cur:
+                self.st['we'] = cur
+            if ok:
+                GLib.idle_add(self.app.toast, '动态壁纸已生效')
+            elif not cur:
+                GLib.idle_add(self.app.toast, '应用失败，请看日志')
             self.app.request_draw()
         threading.Thread(target=work, daemon=True).start()
 
     def _we_pref(self, key):
         def set_(v):
             B.we_pref_set(key, v)
-            cur = B.we_current()
+            out = self._we_output()
+            cur = B.we_current(out)
             if cur:
-                B.we_apply(cur)
+                def work():
+                    B.we_apply(cur, out)
+                    self.app.request_draw()
+                threading.Thread(target=work, daemon=True).start()
             return True
         return (lambda: B.we_pref(key)), set_
 
     def _stop_we(self):
+        out = self._we_output()
+        nxt = self._cur_static()
+
         def work():
-            B.we_stop()
+            B.we_stop(out, next_static=nxt)
             self.st['we'] = ''
             GLib.idle_add(self.app.toast, '已停止动态壁纸，恢复显示静态壁纸')
             self.app.request_draw()

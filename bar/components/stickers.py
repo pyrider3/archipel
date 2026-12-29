@@ -376,6 +376,7 @@ class Song(Sticky, Media):
     """A record that turns, the song in the colour of its cover with letters that hop to the music, and the spectrum."""
     canvas = 'media_canvas.py'                             # the media island steers the players through it
     says = ('song',)
+    pace = 30                                              # matches cava's 30 fps and Grok's pace to halve bar CPU
     BARS = (PINK, ORANGE, YELLOW, MINT, SKY, VIOLET, PINK, ORANGE)
 
     def prepare(self):

@@ -403,7 +403,7 @@ index fa80d433..8579c633 100644
          // be closed will occupy the same column/tile positions as the window that moved into this
          // vacated space), but also we are already pushing some layout changes in
 diff --git a/src/layout/closing_window.rs b/src/layout/closing_window.rs
-index 1ae9c335..8c09cd79 100644
+index 1ae9c335..332a10e1 100644
 --- a/src/layout/closing_window.rs
 +++ b/src/layout/closing_window.rs
 @@ -1,5 +1,7 @@
@@ -414,7 +414,7 @@ index 1ae9c335..8c09cd79 100644
  
  use anyhow::Context as _;
  use glam::{Mat3, Vec2};
-@@ -59,6 +61,158 @@ pub struct ClosingWindow {
+@@ -59,6 +61,154 @@ pub struct ClosingWindow {
  
      /// Random seed for the shader.
      random_seed: f32,
@@ -434,7 +434,7 @@ index 1ae9c335..8c09cd79 100644
 +    fn default() -> Self {
 +        Self {
 +            x_frac: 0.5,
-+            y_from_bottom: 38.0,
++            y_from_bottom: 0.0,
 +            icon_size: 46.0,
 +        }
 +    }
@@ -499,81 +499,77 @@ index 1ae9c335..8c09cd79 100644
 +}
 +
 +/// Look up the dock icon target (x_frac, y_from_bottom, icon_size) written by archipel's dock.
-+pub fn dock_target(app_id: Option<&str>) -> DockTarget {
++/// When the dock is hidden (or disabled), `y_from_bottom` is 0.0 so animations connect flush with
++/// the bottom edge of the screen instead of floating in mid-air.
++pub fn dock_target(app_id: Option<&str>, for_minimize: bool) -> DockTarget {
 +    if cfg!(test) {
 +        return DockTarget::default();
 +    }
-+    thread_local! {
-+        static CACHE: RefCell<Option<(Instant, DockTarget, HashMap<String, DockTarget>)>> =
-+            const { RefCell::new(None) };
-+    }
-+    CACHE.with(|cell| {
-+        let mut guard = cell.borrow_mut();
-+        let stale = guard
-+            .as_ref()
-+            .is_none_or(|(at, _, _)| at.elapsed().as_millis() > 150);
-+        if stale {
-+            let mut base = DockTarget::default();
-+            let mut map = HashMap::new();
-+            if let Some(text) = archipel_state_dir()
-+                .and_then(|d| std::fs::read_to_string(d.join("dock-icons")).ok())
-+            {
-+                for line in text.lines() {
-+                    let mut parts = line.split('\t');
-+                    let Some(k) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
-+                        continue;
-+                    };
-+                    if k == "@dock" {
-+                        if let Some(y) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
-+                            if y.is_finite() {
-+                                base.y_from_bottom = y.clamp(14.0, 140.0);
-+                            }
-+                        }
-+                        if let Some(sz) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
-+                            if sz.is_finite() {
-+                                base.icon_size = sz.clamp(24.0, 96.0);
-+                            }
-+                        }
-+                        continue;
-+                    }
-+                    if let Some(f) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
-+                        if f.is_finite() {
-+                            let mut t = DockTarget {
-+                                x_frac: f.clamp(0.05, 0.95),
-+                                ..base
-+                            };
-+                            if let Some(y) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
-+                                if y.is_finite() {
-+                                    t.y_from_bottom = y.clamp(14.0, 140.0);
-+                                }
-+                            }
-+                            if let Some(sz) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
-+                                if sz.is_finite() {
-+                                    t.icon_size = sz.clamp(24.0, 96.0);
-+                                }
-+                            }
-+                            map.insert(k.to_lowercase(), t);
-+                        }
++    let mut base = DockTarget::default();
++    let mut map = HashMap::new();
++    if let Some(text) = archipel_state_dir()
++        .and_then(|d| std::fs::read_to_string(d.join("dock-icons")).ok())
++    {
++        for line in text.lines() {
++            let mut parts = line.split('\t');
++            let Some(k) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
++                continue;
++            };
++            if k == "@dock" {
++                let vis_y = parts
++                    .next()
++                    .and_then(|v| v.trim().parse::<f64>().ok())
++                    .filter(|y| y.is_finite())
++                    .map(|y| y.clamp(0.0, 140.0));
++                if let Some(sz) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
++                    if sz.is_finite() {
++                        base.icon_size = sz.clamp(24.0, 96.0);
 +                    }
 +                }
++                let min_y = parts
++                    .next()
++                    .and_then(|v| v.trim().parse::<f64>().ok())
++                    .filter(|y| y.is_finite())
++                    .map(|y| y.clamp(0.0, 140.0));
++                if let Some(y) = if for_minimize { min_y.or(vis_y) } else { vis_y } {
++                    base.y_from_bottom = y;
++                }
++                continue;
 +            }
-+            *guard = Some((Instant::now(), base, map));
++            if let Some(f) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
++                if f.is_finite() {
++                    let mut t = DockTarget {
++                        x_frac: f.clamp(0.05, 0.95),
++                        ..base
++                    };
++                    if let Some(y) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
++                        if y.is_finite() {
++                            t.y_from_bottom = y.clamp(0.0, 140.0);
++                        }
++                    }
++                    if let Some(sz) = parts.next().and_then(|v| v.trim().parse::<f64>().ok()) {
++                        if sz.is_finite() {
++                            t.icon_size = sz.clamp(24.0, 96.0);
++                        }
++                    }
++                    map.insert(k.to_lowercase(), t);
++                }
++            }
 +        }
-+        let (_, base, map) = guard.as_ref().unwrap();
-+        let Some(app_id) = app_id.filter(|s| !s.is_empty()) else {
-+            return *base;
-+        };
-+        let lower = app_id.to_lowercase();
-+        let short = lower.rsplit('.').next().unwrap_or(&lower);
-+        map.get(&lower)
-+            .or_else(|| map.get(short))
-+            .copied()
-+            .unwrap_or(*base)
-+    })
++    }
++    let Some(app_id) = app_id.filter(|s| !s.is_empty()) else {
++        return base;
++    };
++    let lower = app_id.to_lowercase();
++    let short = lower.rsplit('.').next().unwrap_or(&lower);
++    map.get(&lower)
++        .or_else(|| map.get(short))
++        .copied()
++        .unwrap_or(base)
  }
  
  niri_render_elements! {
-@@ -153,9 +307,15 @@ impl ClosingWindow {
+@@ -153,9 +303,15 @@ impl ClosingWindow {
              buffer_with_blocked_out_bg_offset,
              anim_state: AnimationState::new(blocker, anim),
              random_seed: fastrand::f32(),
@@ -589,7 +585,7 @@ index 1ae9c335..8c09cd79 100644
      pub fn advance_animations(&mut self) {
          match &mut self.anim_state {
              AnimationState::Waiting { blocker, anim } => {
-@@ -223,6 +383,52 @@ impl ClosingWindow {
+@@ -223,6 +379,56 @@ impl ClosingWindow {
          let progress = anim.value();
          let clamped_progress = anim.clamped_value().clamp(0., 1.);
  
@@ -628,6 +624,10 @@ index 1ae9c335..8c09cd79 100644
 +                        Uniform::new("niri_box_size", [box_size.w as f32, box_size.h as f32]),
 +                        Uniform::new("niri_target", [target.x as f32, target.y as f32]),
 +                        Uniform::new("niri_icon_size", dt.icon_size as f32),
++                        Uniform::new(
++                            "niri_dock_visible",
++                            if dt.y_from_bottom > 4.0 { 1.0f32 } else { 0.0f32 },
++                        ),
 +                        Uniform::new("niri_progress", clamped_progress as f32),
 +                        Uniform::new("niri_style", style as f32),
 +                    ]),
@@ -834,18 +834,18 @@ index 7435a5a6..1eacc8a2 100644
          &mut self,
          renderer: &mut GlesRenderer,
 diff --git a/src/layout/opening_window.rs b/src/layout/opening_window.rs
-index c7e71070..64b2a0e8 100644
+index c7e71070..e54c3bdd 100644
 --- a/src/layout/opening_window.rs
 +++ b/src/layout/opening_window.rs
 @@ -22,6 +22,7 @@ pub struct OpenAnimation {
      anim: Animation,
      random_seed: f32,
      buffer: OffscreenBuffer,
-+    minimize_target: Option<(Point<f64, Logical>, f64, u32)>,
++    minimize_target: Option<(Point<f64, Logical>, f64, u32, bool)>,
  }
  
  niri_render_elements! {
-@@ -37,6 +38,21 @@ impl OpenAnimation {
+@@ -37,6 +38,22 @@ impl OpenAnimation {
              anim,
              random_seed: fastrand::f32(),
              buffer: OffscreenBuffer::default(),
@@ -858,20 +858,21 @@ index c7e71070..64b2a0e8 100644
 +        target: Point<f64, Logical>,
 +        icon_size: f64,
 +        style: u32,
++        dock_visible: bool,
 +    ) -> Self {
 +        Self {
 +            anim,
 +            random_seed: fastrand::f32(),
 +            buffer: OffscreenBuffer::default(),
-+            minimize_target: Some((target, icon_size, style)),
++            minimize_target: Some((target, icon_size, style, dock_visible)),
          }
      }
  
-@@ -67,6 +83,54 @@ impl OpenAnimation {
+@@ -67,6 +84,55 @@ impl OpenAnimation {
              .render(renderer, scale, elements)
              .context("error rendering to offscreen buffer")?;
  
-+        if let Some((target, icon_size, style)) = self.minimize_target {
++        if let Some((target, icon_size, style, dock_visible)) = self.minimize_target {
 +            if Shaders::get(renderer).program(ProgramType::Minimize).is_some() {
 +                let offset = elem.offset();
 +                let texture = elem.texture();
@@ -906,6 +907,7 @@ index c7e71070..64b2a0e8 100644
 +                        Uniform::new("niri_box_size", [box_size.w as f32, box_size.h as f32]),
 +                        Uniform::new("niri_target", [target.x as f32, target.y as f32]),
 +                        Uniform::new("niri_icon_size", icon_size as f32),
++                        Uniform::new("niri_dock_visible", if dock_visible { 1.0f32 } else { 0.0f32 }),
 +                        Uniform::new("niri_progress", (1. - clamped_progress) as f32),
 +                        Uniform::new("niri_style", style as f32),
 +                    ]),
@@ -1036,10 +1038,10 @@ index b00a3eaa..98d4adac 100644
          for tile in &mut self.tiles {
              if tile.window().id() == id {
 diff --git a/src/layout/tile.rs b/src/layout/tile.rs
-index aef70ca6..4121e535 100644
+index aef70ca6..e0005292 100644
 --- a/src/layout/tile.rs
 +++ b/src/layout/tile.rs
-@@ -758,6 +758,30 @@ impl<W: LayoutElement> Tile<W> {
+@@ -758,6 +758,31 @@ impl<W: LayoutElement> Tile<W> {
          }
      }
  
@@ -1064,13 +1066,14 @@ index aef70ca6..4121e535 100644
 +            target,
 +            dt.icon_size,
 +            mcfg.style,
++            dt.y_from_bottom > 4.0,
 +        ));
 +    }
 +
      /// A new window swells next to it, on this side.
      pub(super) fn make_room(&mut self, side: Side) {
          let strength = strengths().swell;
-@@ -902,6 +926,10 @@ impl<W: LayoutElement> Tile<W> {
+@@ -902,6 +927,10 @@ impl<W: LayoutElement> Tile<W> {
          &self.window
      }
  
@@ -1081,7 +1084,7 @@ index aef70ca6..4121e535 100644
      pub fn window_mut(&mut self) -> &mut W {
          &mut self.window
      }
-@@ -1636,7 +1664,17 @@ impl<W: LayoutElement> Tile<W> {
+@@ -1636,7 +1665,17 @@ impl<W: LayoutElement> Tile<W> {
                  Point::new(0., 0.),
                  xray_pos,
                  focus_ring,
@@ -1155,7 +1158,7 @@ index 28b7bb74..469cc17c 100644
          // This logic is consistent with tiles_with_render_positions().
          if self.is_floating_visible() {
 diff --git a/src/niri.rs b/src/niri.rs
-index 69bdbb0c..195e9d11 100644
+index 69bdbb0c..87529819 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
 @@ -220,6 +220,16 @@ pub struct SavedKeyboardState {
@@ -1231,7 +1234,7 @@ index 69bdbb0c..195e9d11 100644
 +            return false;
 +        };
 +
-+        let dock_target = crate::layout::closing_window::dock_target(app_id.as_deref());
++        let dock_target = crate::layout::closing_window::dock_target(app_id.as_deref(), true);
 +        self.store_unmap_snapshot(&window, output.as_ref());
 +
 +        let transaction = crate::utils::transaction::Transaction::new();
@@ -1303,7 +1306,7 @@ index 69bdbb0c..195e9d11 100644
 +        let mw = self.niri.minimized_windows.remove(idx);
 +        let app_id =
 +            crate::utils::with_toplevel_role(mw.mapped.toplevel(), |r| r.app_id.clone());
-+        let dock_target = crate::layout::closing_window::dock_target(app_id.as_deref());
++        let dock_target = crate::layout::closing_window::dock_target(app_id.as_deref(), false);
 +        let window = mw.mapped.window.clone();
 +        let mapped_id = mw.mapped.id();
 +
@@ -1525,10 +1528,10 @@ index 0f563211..50ca5f7e 100644
  
 diff --git a/src/render_helpers/shaders/minimize.frag b/src/render_helpers/shaders/minimize.frag
 new file mode 100644
-index 00000000..d237a7ac
+index 00000000..8dae76c2
 --- /dev/null
 +++ b/src/render_helpers/shaders/minimize.frag
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,346 @@
 +precision highp float;
 +
 +#if defined(DEBUG_FLAGS)
@@ -1547,6 +1550,7 @@ index 00000000..d237a7ac
 +uniform vec2 niri_box_size;
 +uniform vec2 niri_target;
 +uniform float niri_icon_size;
++uniform float niri_dock_visible;
 +uniform float niri_progress;
 +uniform float niri_style;
 +uniform sampler2D niri_tex;
@@ -1636,14 +1640,16 @@ index 00000000..d237a7ac
 +    float slide_e = t_slide * sqrt(max(t_slide, 0.0001));
 +    float slide_wall = pow(max(t_slide, 0.0001), 1.18) * 0.90;
 +
-+    float mouth_y = ty + icon_sz * 0.05;
++    float dock_vis = step(0.5, niri_dock_visible);
++    float mouth_y = mix(ty + 2.0, ty + icon_sz * 0.05, dock_vis);
 +    float t_bot = smoothstep(0.0, 0.44, p);
 +    float y_bot_vis = mix(by1, mouth_y, t_bot);
 +    float chan_y0 = by0;
 +    float chan_y1 = max(y_bot_vis, by0 + 1.0);
 +    float chan_h = max(chan_y1 - chan_y0, 1.0);
 +
-+    float y_top = mix(by0, min(ty - 4.0, mouth_y - 2.0), slide_e);
++    float y_top_end = mix(ty + 2.0, min(ty - 4.0, mouth_y - 2.0), dock_vis);
++    float y_top = mix(by0, y_top_end, slide_e);
 +    float vis_h = max(y_bot_vis - y_top, 1.0);
 +
 +    // Early reject outside padded vertical bounds (including soft shadow pad).
@@ -1677,13 +1683,13 @@ index 00000000..d237a7ac
 +    float sdf = rrect_sdf(vec2(pos.x - x_left, pos.y - y_top), vec2(span_x, vis_h), corner_r);
 +    float mask = 1.0 - smoothstep(-0.48 * aa, 0.48 * aa, sdf * perp_k);
 +
-+    // Only dissolve the bottom into the dock icon once the sheet reaches the dock mouth
-+    // (1.0 everywhere near p = 0 so tall/tiled windows extending below the dock are never clipped).
-+    float t_mouth = smoothstep(0.18, 0.48, p);
++    // When a dock icon is visible, softly dissolve into the icon center; when hidden, emerge flush
++    // from the very bottom bezel of the screen with zero mid-air fade.
++    float t_mouth = smoothstep(0.18, 0.48, p) * dock_vis;
 +    float fade_band = max(icon_sz * 0.36, 14.0);
 +    float raw_mouth_fade = 1.0 - smoothstep(y_bot_vis - fade_band, y_bot_vis + 0.5 * aa, pos.y);
 +    float mouth_fade = mix(1.0, raw_mouth_fade, t_mouth);
-+    float end_fade = 1.0 - smoothstep(0.84, 1.0, p);
++    float end_fade = 1.0 - smoothstep(mix(0.93, 0.84, dock_vis), 1.0, p);
 +    float flight = sin(p * PI);
 +
 +    vec4 color = vec4(0.0);
@@ -1726,16 +1732,18 @@ index 00000000..d237a7ac
 +    vec2 center0 = niri_box_loc + niri_box_size * 0.5;
 +    float icon_sz = max(niri_icon_size, 24.0);
 +
++    float dock_vis = step(0.5, niri_dock_visible);
 +    float min_sc = clamp(icon_sz * 0.92 / max(W, H), 0.04, 0.24);
 +    float pe = smoothstep(0.0, 1.0, p);
 +    float sc = mix(1.0, min_sc, pow(max(p, 0.0001), 1.12));
 +
-+    // Gentle arc: horizontal leads slightly, vertical arcs down smoothly into the icon center.
++    vec2 cur_size = max(niri_box_size * sc, vec2(2.0));
++    float target_y = mix(niri_target.y + cur_size.y * 0.52, niri_target.y, dock_vis);
++    // Gentle arc: horizontal leads slightly, vertical arcs down smoothly into icon or bottom bezel.
 +    vec2 c_now = vec2(
 +        mix(center0.x, niri_target.x, pe),
-+        mix(center0.y, niri_target.y, pow(max(p, 0.0001), 1.24))
++        mix(center0.y, target_y, pow(max(p, 0.0001), 1.24))
 +    );
-+    vec2 cur_size = max(niri_box_size * sc, vec2(2.0));
 +    vec2 top_left = c_now - cur_size * 0.5;
 +
 +    if (pos.x < top_left.x - 32.0 || pos.x > top_left.x + cur_size.x + 32.0 ||
@@ -1754,7 +1762,7 @@ index 00000000..d237a7ac
 +    float corner_r = mix(10.0 * smoothstep(0.02, 0.18, p), min(eff_w, cur_size.y) * 0.26, p);
 +    float sdf = rrect_sdf(vec2(pos.x - eff_x0, pos.y - top_left.y), vec2(eff_w, cur_size.y), corner_r);
 +    float mask = 1.0 - smoothstep(-0.48 * aa, 0.48 * aa, sdf);
-+    float end_fade = 1.0 - smoothstep(0.78, 1.0, p);
++    float end_fade = 1.0 - smoothstep(mix(0.92, 0.78, dock_vis), 1.0, p);
 +
 +    vec4 color = vec4(0.0);
 +    if (mask > 0.001) {
@@ -1795,9 +1803,11 @@ index 00000000..d237a7ac
 +    float cur_w = max(mix(W, w_target, pow(max(p, 0.0001), 0.95)) * squash_x, 2.0);
 +    float cur_h = max(mix(H, h_target, pow(max(p, 0.0001), 1.08)) * stretch_y, 2.0);
 +
++    float dock_vis = step(0.5, niri_dock_visible);
++    float target_y = mix(niri_target.y + cur_h * 0.52, niri_target.y, dock_vis);
 +    vec2 c_now = vec2(
 +        mix(center0.x, niri_target.x, smoothstep(0.0, 0.95, p)),
-+        mix(center0.y, niri_target.y, pow(max(p, 0.0001), 1.28))
++        mix(center0.y, target_y, pow(max(p, 0.0001), 1.28))
 +    );
 +    vec2 top_left = c_now - vec2(cur_w, cur_h) * 0.5;
 +
@@ -1811,7 +1821,7 @@ index 00000000..d237a7ac
 +    float corner_r = mix(10.0 * smoothstep(0.02, 0.18, p), max_r, smoothstep(0.05, 0.72, p));
 +    float sdf = rrect_sdf(pos - top_left, vec2(cur_w, cur_h), corner_r);
 +    float mask = 1.0 - smoothstep(-0.48 * aa, 0.48 * aa, sdf);
-+    float end_fade = 1.0 - smoothstep(0.80, 1.0, p);
++    float end_fade = 1.0 - smoothstep(mix(0.92, 0.80, dock_vis), 1.0, p);
 +
 +    vec4 color = vec4(0.0);
 +    if (mask > 0.001) {
@@ -1869,7 +1879,7 @@ index 00000000..d237a7ac
 +    gl_FragColor = color;
 +}
 diff --git a/src/render_helpers/shaders/mod.rs b/src/render_helpers/shaders/mod.rs
-index da7674c4..e4b7a23c 100644
+index da7674c4..6f73f164 100644
 --- a/src/render_helpers/shaders/mod.rs
 +++ b/src/render_helpers/shaders/mod.rs
 @@ -19,6 +19,7 @@ pub struct Shaders {
@@ -1888,7 +1898,7 @@ index da7674c4..e4b7a23c 100644
  }
  
  impl Shaders {
-@@ -213,6 +215,26 @@ impl Shaders {
+@@ -213,6 +215,27 @@ impl Shaders {
          })
          .ok();
  
@@ -1902,6 +1912,7 @@ index da7674c4..e4b7a23c 100644
 +                UniformName::new("niri_box_size", UniformType::_2f),
 +                UniformName::new("niri_target", UniformType::_2f),
 +                UniformName::new("niri_icon_size", UniformType::_1f),
++                UniformName::new("niri_dock_visible", UniformType::_1f),
 +                UniformName::new("niri_progress", UniformType::_1f),
 +                UniformName::new("niri_style", UniformType::_1f),
 +            ],
@@ -1915,7 +1926,7 @@ index da7674c4..e4b7a23c 100644
          let resize = compile_resize_program(renderer, include_str!("resize.frag"))
              .map_err(|err| {
                  warn!("error compiling resize shader: {err:?}");
-@@ -244,6 +266,7 @@ impl Shaders {
+@@ -244,6 +267,7 @@ impl Shaders {
              fuse,
              resize,
              wobble,
@@ -1923,7 +1934,7 @@ index da7674c4..e4b7a23c 100644
              gradient_fade,
              blur,
              custom_resize: RefCell::new(None),
-@@ -298,6 +321,7 @@ impl Shaders {
+@@ -298,6 +322,7 @@ impl Shaders {
              ProgramType::Close => self.custom_close.borrow().clone(),
              ProgramType::Open => self.custom_open.borrow().clone(),
              ProgramType::Wobble => self.wobble.clone(),

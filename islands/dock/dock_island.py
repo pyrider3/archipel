@@ -190,11 +190,13 @@ class Dock:
                 self.da.queue_draw()
                 self.frames.wake()
             return True
+        self._clear_icons()
         self.app.quit()
         return False
 
     def look(self):
         if not kit.option('dock.enabled', False):
+            self._clear_icons()
             self.app.quit()
             return False
         threading.Thread(target=self.look_at_screen, daemon=True).start()
@@ -215,10 +217,15 @@ class Dock:
         self.gap = float(max(4, min(28, kit.option('dock.gap', GAP))))
         self.grow = float(max(0, min(80, kit.option('dock.grow', int(GROW * 100))))) / 100.0
         self.hide_delay = float(max(10, min(200, kit.option('dock.hide_delay', 45)))) / 100.0
-        old_vis = (getattr(self, 'show_empty', True), getattr(self, 'hide_empty', False))
+        old_vis = (
+            getattr(self, 'show_empty', True),
+            getattr(self, 'hide_empty', False),
+            getattr(self, 'peek_on_minimize', True),
+        )
         self.show_empty = bool(kit.option('dock.show_empty', True))
         self.hide_empty = bool(kit.option('dock.hide_empty', False))
-        if (self.show_empty, self.hide_empty) != old_vis:
+        self.peek_on_minimize = bool(kit.option('dock.peek_on_minimize', True))
+        if (self.show_empty, self.hide_empty, self.peek_on_minimize) != old_vis:
             self.frames.wake()
         want = (self.sw, self.base, self.always, self.reserve, self.gap, self.grow)
         if want == self.sized:
@@ -422,11 +429,27 @@ class Dock:
                     self.do(i, button)
         self.frames.wake()
 
+    def _clear_icons(self):
+        """Reset dock target to the bottom screen edge when the dock is turned off."""
+        text = '@dock\t0.0\t%.1f\t0.0\n' % getattr(self, 'base', 46.0)
+        self._published_icons = text
+        try:
+            DOCK_ICONS.parent.mkdir(parents=True, exist_ok=True)
+            tmp = DOCK_ICONS.with_suffix('.tmp')
+            tmp.write_text(text)
+            os.replace(tmp, DOCK_ICONS)
+        except OSError:
+            pass
+
     def publish_icons(self, here):
-        """Publish icon geometry (center Y from bottom, icon size, and per-app X fraction) for niri's minimize shader."""
+        """Publish icon geometry (visible Y, icon size, minimize Y, and per-app X fraction) for niri's minimize shader."""
         sw = max(1.0, float(self.sw))
-        y_from_bottom = 20.0 + self.base / 2.0
-        lines = ['@dock\t%.1f\t%.1f' % (y_from_bottom, self.base)]
+        dock_y = 20.0 + self.base / 2.0
+        dock_vis = bool(here) and (self.up.t > 0.5 or self.up.x > 0.25)
+        can_peek = bool(here) and getattr(self, 'peek_on_minimize', True)
+        vis_y = dock_y if dock_vis else 0.0
+        min_y = dock_y if (dock_vis or can_peek) else 0.0
+        lines = ['@dock\t%.1f\t%.1f\t%.1f' % (vis_y, self.base, min_y)]
         for i in here:
             frac = max(0.05, min(0.95, (sw / 2.0 + i.x.t) / sw))
             names = {i.key.removesuffix('.desktop').lower()}

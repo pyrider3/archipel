@@ -1,13 +1,18 @@
 """Adapters: our own settings.json, other JSON preference files, niri; plus snapshots for undo/rollback."""
 import ast
+import fcntl
 import json
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parents[1]
@@ -273,8 +278,177 @@ def json_set(path, key, value):
 # ------------------------------------------------------- Wallpaper Engine
 WE_DIR = HOME / '.local/share/Steam/steamapps/workshop/content/431960'
 WE_DATA = STATE / 'w-engine'
+WE_FRAMES = WE_DATA / 'frames'
 WE_PREFS = HOUSE / 'we.json'
 WE_DEFAULTS = {'fps': 30, 'volume': 15, 'silent': False, 'scaling': 'fill'}
+_WE_LOCK = threading.Lock()
+_WE_SEQ = 0
+
+
+def _we_bump():
+    global _WE_SEQ
+    with _WE_LOCK:
+        _WE_SEQ += 1
+        return _WE_SEQ
+
+
+def _we_is_latest(seq):
+    with _WE_LOCK:
+        return seq == _WE_SEQ
+
+
+def _ctl_wallfade(*parts):
+    """Send an instant wallfade command to archipel-bar over ctl.sock (non-fatal if bar is absent)."""
+    run_dir = Path(os.environ.get('XDG_RUNTIME_DIR') or ('/run/user/%d' % os.getuid()))
+    sock_path = run_dir / 'archipel/ctl.sock'
+    if not sock_path.exists():
+        return {}
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(1.2)
+            s.connect(str(sock_path))
+            s.sendall(('wallfade ' + ' '.join(str(p) for p in parts) + '\n').encode())
+            data = s.recv(4096)
+            return json.loads(data.decode(errors='ignore').strip() or '{}')
+    except (OSError, ValueError):
+        return {}
+
+
+def _proc_is_zombie(pid_str):
+    try:
+        st = Path('/proc', pid_str, 'stat').read_text()
+        return st.rsplit(')', 1)[1].strip().startswith('Z')
+    except (OSError, IndexError):
+        return True
+
+
+def _we_procs(output='eDP-1'):
+    """Return [(pid, wid), ...] for live linux-wallpaperengine processes on `output`."""
+    found = []
+    for d in os.listdir('/proc'):
+        if not d.isdigit():
+            continue
+        try:
+            argv = Path('/proc', d, 'cmdline').read_text().split('\0')
+        except (OSError, UnicodeDecodeError):
+            continue
+        if not argv or not any('linux-wallpaperengine' in a for a in argv[:3]):
+            continue
+        if any('run-on-igpu' in a for a in argv):
+            continue
+        if '--bg' not in argv or '--screen-root' not in argv:
+            continue
+        try:
+            si = argv.index('--screen-root')
+            bi = argv.index('--bg')
+            if argv[si + 1] != output:
+                continue
+            if _proc_is_zombie(d):
+                continue
+            found.append((int(d), Path(argv[bi + 1]).name))
+        except (ValueError, IndexError):
+            continue
+    return found
+
+
+def _we_kill_wait(output='eDP-1', timeout=0.9):
+    """Terminate linux-wallpaperengine for `output` and wait until its PID & GPU flock are actually released."""
+    pids = [pid for pid, _ in _we_procs(output)]
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _we_procs(output):
+            break
+        time.sleep(0.018)
+    # Also ensure the wrapper's per-output flock is free before spawning the replacement.
+    run_dir = Path(os.environ.get('XDG_RUNTIME_DIR') or ('/run/user/%d' % os.getuid()))
+    lock_path = run_dir / ('wallpaper-gpu-%s.lock' % output)
+    if lock_path.exists():
+        while time.monotonic() < deadline:
+            try:
+                with open(lock_path, 'a+') as f:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                    break
+            except BlockingIOError:
+                time.sleep(0.018)
+            except OSError:
+                break
+
+
+def _we_frame(wid):
+    """Best transition curtain image (path, soft_blur) for Wallpaper Engine item `wid`.
+
+    Priority:
+      1. Cached real full-screen GPU frame (frames/<wid>.jpg)
+      2. Cached zihui full-screen capture (zihui/<wid>.png)
+      3. Instant ffmpeg first-frame extraction for video wallpapers (~40ms, cached)
+      4. Workshop preview / thumb (with subtle glass bloom blur when square or low-res)
+    """
+    cached = WE_FRAMES / ('%s.jpg' % wid)
+    if cached.is_file() and cached.stat().st_size > 2048:
+        return str(cached), False
+    zihui_shot = STATE / 'zihui' / ('%s.png' % wid)
+    if zihui_shot.is_file() and zihui_shot.stat().st_size > 2048:
+        return str(zihui_shot), False
+    folder = WE_DIR / wid
+    try:
+        meta = json.loads((folder / 'project.json').read_text())
+    except (OSError, ValueError):
+        meta = {}
+    wtype = str(meta.get('type') or '').lower()
+    fname = meta.get('file')
+    if wtype == 'video' and isinstance(fname, str) and (folder / fname).is_file() and shutil.which('ffmpeg'):
+        try:
+            WE_FRAMES.mkdir(parents=True, exist_ok=True)
+            tmp = WE_FRAMES / ('.%s.tmp.jpg' % wid)
+            r = subprocess.run(
+                ['ffmpeg', '-y', '-v', 'error', '-i', str(folder / fname), '-frames:v', '1', '-q:v', '2', str(tmp)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0,
+            )
+            if r.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 2048:
+                os.replace(tmp, cached)
+                return str(cached), False
+            tmp.unlink(missing_ok=True)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    cand = None
+    pv = meta.get('preview')
+    if isinstance(pv, str) and (folder / pv).is_file():
+        cand = folder / pv
+    else:
+        th = WE_DATA / 'thumbs' / ('%s.jpg' % wid)
+        if th.is_file():
+            cand = th
+    if cand is None:
+        return '', False
+    soft_blur = True
+    try:
+        from PIL import Image
+        with Image.open(cand) as im:
+            w, h = im.size
+            if min(w, h) >= 700 and (w / max(1, h)) >= 1.25:
+                soft_blur = False
+    except Exception:
+        pass
+    return str(cand), soft_blur
+
+
+def _niri_has_we_layer(output):
+    if UMBRIEL or HYPRLAND:
+        return False
+    try:
+        rc, out, _ = run(['niri', 'msg', '--json', 'layers'], timeout=1.0)
+        if rc != 0 or not out:
+            return False
+        layers = json.loads(out)
+        return any(l.get('namespace') == 'linux-wallpaperengine' and l.get('output') == output for l in layers)
+    except (ValueError, TypeError):
+        return False
 
 
 def we_list():
@@ -305,33 +479,112 @@ def we_pref_set(key, value):
 
 def we_current(output='eDP-1'):
     """The wallpaper id the running engine process was started with, or ''."""
-    rc, out, _ = run(['ps', '-eo', 'args'])
-    for line in out.splitlines():
-        if 'linux-wallpaperengine' in line and '--bg' in line and ('--screen-root %s' % output) in line \
-                and 'run-on-igpu' not in line:
-            parts = line.split()
-            return Path(parts[parts.index('--bg') + 1]).name
-    return ''
+    procs = _we_procs(output)
+    return procs[-1][1] if procs else ''
 
 
-def we_stop(output='eDP-1'):
-    run(['pkill', '-9', '-f', 'linux-wallpaperengine.*--screen-root %s' % output])
-    time.sleep(.3)
+def we_stop(output='eDP-1', next_static=None):
+    """Stop Wallpaper Engine smoothly with a crossfade curtain into the static wallpaper (no black flash)."""
+    seq = _we_bump()
+    had_we = bool(_we_procs(output))
+    target = next_static or wall_get(output) or wall_get()
+    if target and not Path(target).expanduser().is_file():
+        target = ''
+    faded = False
+    if had_we and target:
+        r = _ctl_wallfade('cover', output, quote(str(Path(target).expanduser()), safe=''), '280', '0')
+        if r.get('ok'):
+            faded = True
+            end = time.monotonic() + 0.31
+            while time.monotonic() < end:
+                if not _we_is_latest(seq):
+                    return False
+                time.sleep(0.025)
+    if not _we_is_latest(seq):
+        return False
+    _we_kill_wait(output)
+    if not _we_is_latest(seq):
+        return False
+    # Clear persisted current[output] so stopping Wallpaper Engine stays stopped across logins.
+    try:
+        p = WE_DATA / 'data.json'
+        if p.exists():
+            d = json.loads(p.read_text())
+            if isinstance(d, dict) and isinstance(d.get('current'), dict) and output in d['current']:
+                d['current'].pop(output, None)
+                tmp = p.with_suffix('.tmp')
+                tmp.write_text(json.dumps(d, indent=2, ensure_ascii=False))
+                os.replace(tmp, p)
+    except (OSError, ValueError):
+        pass
+    if faded:
+        _ctl_wallfade('static', output, '140')
+    else:
+        _ctl_wallfade('static', output, '60')
+    return True
 
 
 def we_apply(wid, output='eDP-1'):
-    """Replace the running wallpaper (the engine ignores SIGTERM, so SIGKILL) and start the new one."""
+    """Smoothly switch Wallpaper Engine behind a 165Hz crossfade curtain until the new GPU frame is ready."""
     if not (WE_DIR / wid / 'project.json').exists():
         return False
-    we_stop(output)
-    args = ['setsid', 'linux-wallpaperengine', '--screen-root', output, '--bg', wid,
-            '--scaling', str(we_pref('scaling')), '--layer', 'background', '--fps', str(we_pref('fps'))]
+    seq = _we_bump()
+
+    # Transition durations derived from user's wallpaper.transition_ms (keep snappy yet silky).
+    base_ms = ncfg_get('wallpaper.transition_ms', 900)
+    try:
+        base_ms = max(0, min(3000, int(base_ms)))
+    except (TypeError, ValueError):
+        base_ms = 900
+    cover_ms = 80 if base_ms == 0 else max(220, min(460, int(base_ms * 0.33)))
+    reveal_ms = 120 if base_ms == 0 else max(280, min(680, int(base_ms * 0.48)))
+
+    frame_path, soft_blur = _we_frame(wid)
+    if not _we_is_latest(seq):
+        return False
+
+    # Stage 1: Fade click-through Layer.BOTTOM curtain smoothly over the still-running old wallpaper.
+    curtain_ok = False
+    if frame_path:
+        r = _ctl_wallfade('cover', output, quote(frame_path, safe=''), str(cover_ms), '1' if soft_blur else '0')
+        curtain_ok = bool(r.get('ok'))
+        if curtain_ok:
+            end = time.monotonic() + cover_ms / 1000.0 + 0.045
+            while time.monotonic() < end:
+                if not _we_is_latest(seq):
+                    return False
+                time.sleep(0.022)
+
+    if not _we_is_latest(seq):
+        return False
+
+    # Stage 2: Cleanly kill old engine behind the opaque curtain & wait for PID + GPU lock release.
+    _we_kill_wait(output)
+    if not _we_is_latest(seq):
+        return False
+
+    # Stage 3: Launch replacement engine with --screenshot so we get an exact GPU-frame-ready signal
+    # AND cache a crisp full-screen frame for future instant transitions.
+    run_dir = Path(os.environ.get('XDG_RUNTIME_DIR') or ('/run/user/%d' % os.getuid()))
+    tmp_shot = run_dir / 'archipel' / ('we-shot-%s-%d.jpg' % (output, seq))
+    try:
+        tmp_shot.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp_shot.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    args = ['setsid', '-f', 'linux-wallpaperengine', '--screen-root', output, '--bg', wid,
+            '--scaling', str(we_pref('scaling')), '--layer', 'background', '--fps', str(we_pref('fps')),
+            '--screenshot', str(tmp_shot), '--screenshot-delay', '4']
     args += ['--silent'] if we_pref('silent') else ['--volume', str(we_pref('volume'))]
     try:
-        subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
-    except OSError:
+        subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=2.0)
+    except (OSError, subprocess.SubprocessError):
+        if curtain_ok:
+            _ctl_wallfade('reveal', output, '220', '1')
         return False
+
     try:    # so that the same one comes back after the next login (bar/services/wallpaper.py)
         p = WE_DATA / 'data.json'
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -342,8 +595,80 @@ def we_apply(wid, output='eDP-1'):
         os.replace(tmp, p)
     except (OSError, ValueError):
         pass
-    time.sleep(1.2)
-    return we_current(output) == wid
+
+    # Stage 4: Wait until the new engine has genuinely rendered real non-black GPU frames.
+    t0 = time.monotonic()
+    deadline = t0 + 4.8
+    layer_seen_at = None
+    last_shot_sz = -1
+    stable_ticks = 0
+    while time.monotonic() < deadline:
+        if not _we_is_latest(seq):
+            tmp_shot.unlink(missing_ok=True)
+            return False
+        now = time.monotonic()
+        # Primary signal: GPU frame #8 written cleanly by linux-wallpaperengine itself.
+        try:
+            if tmp_shot.is_file():
+                sz = tmp_shot.stat().st_size
+                if sz > 2048:
+                    if sz == last_shot_sz:
+                        stable_ticks += 1
+                        if stable_ticks >= 1:
+                            break
+                    else:
+                        last_shot_sz = sz
+                        stable_ticks = 0
+        except OSError:
+            pass
+        # Early exit if engine died before mapping.
+        if now - t0 > 0.55 and not _we_procs(output):
+            break
+        # Fallback if a wallpaper doesn't emit --screenshot: wait until layer maps + short settle.
+        if layer_seen_at is None and now - t0 > 0.30:
+            if _niri_has_we_layer(output):
+                layer_seen_at = now
+        elif layer_seen_at is not None and now - layer_seen_at > 1.35:
+            break
+        time.sleep(0.04)
+
+    if not _we_is_latest(seq):
+        tmp_shot.unlink(missing_ok=True)
+        return False
+
+    ok = we_current(output) == wid
+    if curtain_ok:
+        _ctl_wallfade('reveal', output, str(reveal_ms), '0' if ok else '1')
+
+    # Compress & cache the real GPU frame asynchronously AFTER triggering reveal so we never delay the fade-out.
+    def _save_cache(src=tmp_shot, target_wid=wid):
+        try:
+            if src.is_file() and src.stat().st_size > 2048:
+                WE_FRAMES.mkdir(parents=True, exist_ok=True)
+                dest = WE_FRAMES / ('%s.jpg' % target_wid)
+                tmp_dst = dest.with_suffix('.tmp')
+                try:
+                    from PIL import Image
+                    with Image.open(src) as im:
+                        im = im.convert('RGB')
+                        if im.width > 1920:
+                            nh = max(1, round(im.height * (1920.0 / im.width)))
+                            im = im.resize((1920, nh), Image.Resampling.LANCZOS)
+                        im.save(tmp_dst, 'JPEG', quality=86, optimize=True)
+                    os.replace(tmp_dst, dest)
+                except Exception:
+                    shutil.copy2(src, tmp_dst)
+                    os.replace(tmp_dst, dest)
+        except OSError:
+            pass
+        finally:
+            try:
+                src.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    threading.Thread(target=_save_cache, daemon=True).start()
+    return ok
 
 
 # ------------------------------------------------------------ niri appearance
@@ -618,7 +943,9 @@ def _niri_kdl():
         if len(body) > 1:
             L += ['window-rule {', *body, '}']
     # Floating windows can overlap other windows; keep xray off so they show the window behind them rather than the wallpaper.
-    L += ['window-rule {', '    match is-floating=true', '    background-effect { xray false; }', '}']
+    has_rule_blur = any(isinstance(r, dict) and r.get('blur') == 'on' for r in rules.values())
+    if g('frost') != 'all' or has_rule_blur:
+        L += ['window-rule {', '    match is-floating=true', '    background-effect { xray false; }', '}']
     binds = g('binds') if isinstance(g('binds'), dict) else {}
     if binds:
         blines = []

@@ -1107,6 +1107,9 @@ class Host:
         if cmd == 'reload':
             self.reload()
             return dict(ok=not self.settings.error, error=self.settings.error)
+        if cmd == 'wallfade':
+            wp = self.services.get('wallpaper')
+            return wp.ctl(args) if wp and hasattr(wp, 'ctl') else dict(ok=False)
         if cmd == 'quit':
             GLib.idle_add(self.quit)
             return dict(ok=True)
