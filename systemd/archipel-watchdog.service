@@ -4,6 +4,7 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
+Slice=app-archipel.slice
 ExecStart=/usr/bin/python3 %h/.local/share/archipel/settings-app/watchdog.py
 Restart=on-failure
 RestartSec=10

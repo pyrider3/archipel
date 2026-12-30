@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#101a33"/>
+      <stop offset="55%" stop-color="#18305c"/>
+      <stop offset="100%" stop-color="#1d4f91"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#cbd5e1" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)"/>
+  <rect x="7" y="7" width="114" height="114" rx="27" fill="none" stroke="url(#rim)" stroke-width="2"/>
+  <!-- Top three floating bar islands -->
+  <rect x="18" y="34" width="28" height="14" rx="7" fill="url(#glass)"/>
+  <rect x="52" y="34" width="24" height="14" rx="7" fill="url(#accent)"/>
+  <rect x="82" y="34" width="28" height="14" rx="7" fill="url(#glass)"/>
+  <!-- Center expanded liquid-glass island -->
+  <rect x="26" y="57" width="76" height="24" rx="12" fill="#ffffff" fill-opacity="0.16" stroke="#ffffff" stroke-opacity="0.35" stroke-width="1.5"/>
+  <circle cx="42" cy="69" r="5" fill="url(#accent)"/>
+  <rect x="53" y="65" width="35" height="3.6" rx="1.8" fill="#ffffff" fill-opacity="0.88"/>
+  <rect x="53" y="71.5" width="22" height="3" rx="1.5" fill="#ffffff" fill-opacity="0.45"/>
+  <!-- Bottom dock island -->
+  <rect x="38" y="92" width="52" height="12" rx="6" fill="url(#glass)" fill-opacity="0.85"/>
+</svg>

@@ -445,12 +445,14 @@ class Deck:
                 snap.push_clip(rect(x, top, w, 900))
             said = clamp(1 - d * 1.3)
             if said > .01:
+                snap.push_rounded_clip(shape)
                 if said < .995:
                     snap.push_opacity(said)
                 s.words.draw(snap, y + 15.6, scale)
                 self.ticks(snap, s, y + 27.6, 1 - ease(e * 2.5))
                 if said < .995:
                     snap.pop()
+                snap.pop()
             if hidden and e < .02 and d < 1:
                 snap.pop()
             if e > .02:

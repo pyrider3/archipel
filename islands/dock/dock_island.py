@@ -532,8 +532,12 @@ class Dock:
         elif i.info is not None:
             i.starting = time.monotonic() + 6 if not i.windows else 0.0
             i.hop.v = 9.0
-            try:                                              # on its own, so that it does not end with the dock
-                subprocess.Popen(['gtk-launch', i.info.get_id()], start_new_session=True, stdin=subprocess.DEVNULL,
+            try:                                              # in its own systemd unit so launched apps never group under Archipel
+                import shutil
+                argv = ['gtk-launch', i.info.get_id()]
+                if shutil.which('systemd-run'):
+                    argv = ['systemd-run', '--user', '--quiet', '--collect', '--property=ExitType=cgroup', '--', *argv]
+                subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
                 kit.report('dock')

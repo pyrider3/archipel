@@ -35,8 +35,8 @@ W, PAD, TOP, R = 640.0, 44, 40.0, 26.0          # the pane, the room around it f
 FIELD, ROW, HEAD, LIST = 58.0, 46.0, 26.0, 420.0
 WIN_W, WIN_H = int(W + 2 * PAD), int(TOP + FIELD + LIST + 60 + PAD)
 SMALL = (W * .80, 44.0)                         # what it grows from
-TITLES = dict(app='应用', do='操作', setting='设置', window='窗口', file='文件', web='网页', sum='计算')
-LETTERS = {'；': ';', '。': '.', '：': ':', '、': '/', '？': '?', '￥': '$', '》': '>'}   # typed with a Chinese keyboard
+TITLES = dict(app='应用', do='操作', setting='设置', window='窗口', file='文件', web='网页', url='网址', site='书签与历史', sum='计算')
+LETTERS = {'；': ';', '。': '.', '：': ':', '、': '/', '？': '?', '￥': '$', '》': '>', '！': '!'}   # typed with a Chinese keyboard
 NAMES = dict(MODES)
 
 
@@ -412,9 +412,12 @@ class Launcher:
             return ''
         m, rest = self.mode(), self.text[1:].strip()
         if m and not rest:
-            return {'?': '输入要在网页上搜的词', '$': '输入一条命令，回车运行，Ctrl+回车在终端里运行', '=': '例如 1200*0.85，10 km to mi，100 usd to cny',
+            return {'?': '输入关键词搜网页，也可用 gh / bili / zh / bd / arch + 空格站内搜',
+                    '!': '还没有读取到浏览器书签或访问记录',
+                    '$': '输入一条命令，回车运行，Ctrl+回车在终端里运行',
+                    '=': '例如 1200*0.85，10 km to mi，100 usd to cny',
                     ';': '还没有复制过文字'}.get(m, '什么也没有')
-        return {'=': '算不出来', ';': '没有复制过这样的文字', '.': '没有找到这样的文件', '@': '没有这样的窗口', ':': '没有找到，换个词试试'}.get(m, '没有找到')
+        return {'=': '算不出来', ';': '没有复制过这样的文字', '.': '没有找到这样的文件', '@': '没有这样的窗口', '!': '没有匹配的书签或历史记录', ':': '没有找到，换个词试试'}.get(m, '没有找到')
 
     def body(self):
         """(height of the list as it is shown, height of the whole pane)."""
@@ -452,7 +455,7 @@ class Launcher:
         enter = key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)
         row = self.rows[self.sel] if self.sel < len(self.rows) else None
         if self.pre:                                          # the input method has the word, except to start what it found
-            if enter and row and self.pre.isascii() and row.hit.kind in ('app', 'window', 'do', 'setting') and self.mode() in ('', '>', '@', '/'):
+            if enter and row and self.pre.isascii() and row.hit.kind in ('app', 'window', 'do', 'setting', 'url', 'site') and self.mode() in ('', '>', '@', '/', '!'):
                 self.do(row, ctrl)
                 return True
             return False
@@ -496,7 +499,8 @@ class Launcher:
             self.sel = min(at, max(0, len(self.rows) - 1))
             self.target()
         elif ctrl and shift and key in (Gdk.KEY_C, Gdk.KEY_c) and row:
-            copy(row.hit.key[5:] if row.hit.kind == 'file' else row.hit.title)
+            val = row.hit.key[5:] if row.hit.kind == 'file' else row.hit.data if row.hit.kind in ('url', 'site', 'web') and isinstance(row.hit.data, str) else row.hit.title
+            copy(val)
             row.press.v = 16
         else:
             return False

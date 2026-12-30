@@ -398,7 +398,11 @@ def quiet(argv):
 
 def bridge(action):
     """'ensure' starts the app with its bridge unless it runs; 'serve' also brings up its window."""
-    quiet(['node', Path(__file__).resolve().parent / 'bridge.mjs', action])
+    import shutil
+    argv = ['node', Path(__file__).resolve().parent / 'bridge.mjs', action]
+    if shutil.which('systemd-run'):
+        argv = ['systemd-run', '--user', '--quiet', '--collect', '--slice=app.slice', '--property=ExitType=cgroup', '--', *argv]
+    quiet(argv)
 
 
 def open_app():

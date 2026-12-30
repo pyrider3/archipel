@@ -981,7 +981,7 @@ def page_launcher(app):
         n = B.launcher_forget()
         app.toast('已清空 %d 条' % n if n is not None else '没能清空')
     return Page('启动器',
-        Section('启动器', '搜应用、窗口、文件、设置和操作；中文名可以用拼音或首字母，也能直接算数'),
+        Section('启动器', '搜应用、网址、书签历史、窗口、文件、设置和操作；中文名可以用拼音或首字母，也能直接算数'),
         Group(Switch('在后台等着', '关掉后第一次按快捷键要多等一会儿，也不再记录剪贴板', *c('launcher.enabled', True), True),
               Seg('启动器材质', '可单独为启动器开启通透液态、纯色或 Material', TE.STYLE_CHOICES,
                   lambda: TE.part_style_get('launcher'), lambda v: TE.part_style_set('launcher', v), 'auto'),
@@ -992,7 +992,9 @@ def page_launcher(app):
                      *c('launcher.web', 'google'), 'google'),
               Text('自定义搜索引擎地址', '关键词拼在末尾，或用 %s 表示占位，如 https://kagi.com/search?q=%s', *c('launcher.custom_web_url', ''), 'https://…').when(lambda: B.ncfg_get('launcher.web', 'google') == 'custom')),
         Section('搜索源与条数', '按习惯开启或裁剪默认混合搜索的结果来源'),
-        Group(Switch('显示计算器与单位换算', '输入算式或 “100 usd to cny” 直接出结果', *c('launcher.show_calc', True), True),
+        Group(Switch('直接访问网址与站内快搜', '输入 baidu.com、localhost:5173 直接访问；支持 gh / bili / zh / bd / arch / fy 等快捷站内搜', *c('launcher.show_url', True), True),
+              Switch('搜索浏览器书签与历史', '检索 Chrome / Firefox / Zen 的书签与常访记录，输入 ! 可专门浏览', *c('launcher.show_browser', True), True),
+              Switch('显示计算器与单位换算', '输入算式或 “100 usd to cny” 直接出结果', *c('launcher.show_calc', True), True),
               Switch('结果里包含已打开的窗口', '关掉后仍可用 @ 专门切窗口', *c('launcher.show_windows', True), True),
               Switch('末尾附加网页搜索项', None, *c('launcher.show_web', True), True),
               Step('最多显示应用数', None, 3, 15, *c('launcher.max_apps', 7), 7, suffix=' 个'),
@@ -1000,7 +1002,7 @@ def page_launcher(app):
         Section('剪贴板历史', '只存文字、只在本机、只有您能读；密码管理器标记过的内容不会存'),
         Group(Switch('记录复制过的文字', '最多 1000 条，输入 ; 查看', *c('launcher.clipboard', True), True),
               Button('清空历史', '删掉以后找不回来', '清空', forget)),
-        Group(Info('按键：↓ 展开常用应用，↑↓ 选择，回车打开，Ctrl+回车 另一种打开方式，Ctrl+1–9 直接打开第几个，Esc 清空或关闭；剪贴板里按 Delete 删掉一条。', 50), card=False))
+        Group(Info('按键：↓ 展开常用应用，↑↓ 选择，回车打开，Ctrl+回车 另一种方式（如无痕打开网址），Ctrl+Shift+C 复制链接或路径，Ctrl+1–9 快速选择，Esc 清空或关闭。', 54), card=False))
 
 
 def page_dock(app):

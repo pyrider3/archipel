@@ -573,13 +573,18 @@ def we_apply(wid, output='eDP-1'):
     except OSError:
         pass
 
-    args = ['setsid', '-f', 'linux-wallpaperengine', '--screen-root', output, '--bg', wid,
-            '--scaling', str(we_pref('scaling')), '--layer', 'background', '--fps', str(we_pref('fps')),
-            '--screenshot', str(tmp_shot), '--screenshot-delay', '4']
-    args += ['--silent'] if we_pref('silent') else ['--volume', str(we_pref('volume'))]
+    we_cmd = ['linux-wallpaperengine', '--screen-root', output, '--bg', wid,
+              '--scaling', str(we_pref('scaling')), '--layer', 'background', '--fps', str(we_pref('fps')),
+              '--screenshot', str(tmp_shot), '--screenshot-delay', '4']
+    we_cmd += ['--silent'] if we_pref('silent') else ['--volume', str(we_pref('volume'))]
+    if shutil.which('systemd-run'):
+        env_args = [f'--setenv={k}={os.environ[k]}' for k in ('WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'NIRI_SOCKET', 'DISPLAY') if os.environ.get(k)]
+        args = ['systemd-run', '--user', '--quiet', '--collect', '--slice=background.slice', *env_args, '--', *we_cmd]
+    else:
+        args = ['setsid', '-f', *we_cmd]
     try:
         subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=2.0)
+                       timeout=3.0)
     except (OSError, subprocess.SubprocessError):
         if curtain_ok:
             _ctl_wallfade('reveal', output, '220', '1')

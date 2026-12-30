@@ -4,6 +4,7 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
+Slice=app-archipel.slice
 # what a session that is over has left behind
 ExecStartPre=-/usr/bin/python3 %h/.local/share/archipel/bin/archipel tidy
 ExecStart=/usr/bin/python3 %h/.local/share/archipel/bar/bar.py

@@ -58,6 +58,19 @@ for f in archipel archipel-lock archipel-brightness archipel-screenshot; do ln -
 say "commands   archipel, archipel-lock, archipel-brightness, archipel-screenshot"
 cp "$APP"/systemd/* "$UNITS/"; systemctl --user daemon-reload 2>/dev/null || true
 say "services   archipel.service and helpers"
+mkdir -p "$HOME/.local/share/icons/hicolor/scalable/apps"
+[ -f "$APP/icons/archipel.svg" ] && cp "$APP/icons/archipel.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/archipel.svg"
+cat > "$HOME/.local/share/applications/archipel.desktop" <<DESK
+[Desktop Entry]
+Type=Application
+Name=Archipel
+Comment=Floating-island Wayland desktop shell
+Exec=$BIN/archipel settings
+Icon=archipel
+Terminal=false
+Categories=Settings;DesktopSettings;
+StartupNotify=false
+DESK
 cat > "$HOME/.local/share/applications/archipel-settings.desktop" <<DESK
 [Desktop Entry]
 Type=Application

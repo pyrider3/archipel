@@ -584,12 +584,17 @@ class Service:
                 o.update(table(table(data.get('defaults')).get('engine')))
                 o.update(table(read_json(HOME / '.config/archipel/we.json')))
                 o.update(table(table(table(data.get('options')).get(wid)).get('engine')))
-                argv = ['setsid', '-f', program, '--screen-root', output, '--bg', str(folder)]
+                import shutil as _shutil
+                we_cmd = [program, '--screen-root', output, '--bg', str(folder)]
                 assets = STEAM / 'common/wallpaper_engine/assets'
-                argv += ['--assets-dir', str(assets)] if assets.is_dir() else []
+                we_cmd += ['--assets-dir', str(assets)] if assets.is_dir() else []
                 for key in ('scaling', 'layer', 'fps'):
-                    argv += ['--' + key, str(o[key])] if key in o else []
-                argv += ['--silent'] if o.get('silent') is True else (['--volume', str(o['volume'])] if 'volume' in o else [])
+                    we_cmd += ['--' + key, str(o[key])] if key in o else []
+                we_cmd += ['--silent'] if o.get('silent') is True else (['--volume', str(o['volume'])] if 'volume' in o else [])
+                if _shutil.which('systemd-run'):
+                    argv = ['systemd-run', '--user', '--quiet', '--collect', '--slice=background.slice', '--', *we_cmd]
+                else:
+                    argv = ['setsid', '-f', *we_cmd]
                 spawn(argv)
 
         threading.Thread(target=work, daemon=True).start()

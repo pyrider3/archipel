@@ -4,6 +4,7 @@ After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
+Slice=app-archipel.slice
 ExecStart=/usr/bin/python3 %h/.local/share/archipel/islands/notion-now/alarm_service.py
 Restart=on-failure
 RestartSec=2

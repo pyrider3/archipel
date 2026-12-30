@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 from gi.repository import Gio, GLib
 
+import browser
 import clips
 import desk
 import emoji
@@ -24,7 +25,7 @@ import pinyin
 import store
 
 ROOT = Path(__file__).resolve().parents[2]
-MODES = [('>', '全部应用'), ('.', '文件'), (';', '剪贴板'), ('@', '窗口'), ('=', '计算'), (':', '表情'), ('/', '操作'), ('?', '搜网页'), ('$', '命令')]
+MODES = [('>', '全部应用'), ('.', '文件'), (';', '剪贴板'), ('@', '窗口'), ('!', '书签历史'), ('=', '计算'), (':', '表情'), ('/', '操作'), ('?', '搜网页'), ('$', '命令')]
 ENGINES = dict(google='https://www.google.com/search?q=', bing='https://www.bing.com/search?q=', baidu='https://www.baidu.com/s?wd=',
                duckduckgo='https://duckduckgo.com/?q=', bilibili='https://search.bilibili.com/all?keyword=')
 ENGINE_NAMES = dict(google='Google', bing='必应', baidu='百度', duckduckgo='DuckDuckGo', bilibili='哔哩哔哩')
@@ -55,7 +56,7 @@ ABOUT = dict(wifi='网络 无线 热点 VPN 代理 飞行模式', bt='耳机 蓝
              monitors='多屏 显示器 布局', glass='窗口 透明度 不透明 模糊 磨砂 终端', switch='切换窗口 Alt+Tab Win+Tab 翻页 工作区', columns='窗口 列宽 居中 焦点', motion='动画 物理 果冻 速度',
              dock='程序坞 弹窗 音量条 OSD 固定应用', lock='锁屏 hyprlock 模糊 欢迎语 密码', shortcuts='快捷键 键位 绑定 录制 keybinds 热键',
              presets='配置方案 预设 备份 导入 导出 回滚 重置 profile', services='后台服务 运行状态 重启组件 诊断', tools='截图 录屏 翻译 密钥 Claude 一句话 AI',
-             custom='组件 自定义', launcher='搜索 启动器 搜索引擎', tray='托盘图标', noti='勿扰 消息 通知 位置 静音', clock='时间 番茄钟 天气 秒 格式', media='音乐 播放器 频谱',
+             custom='组件 自定义', launcher='搜索 启动器 搜索引擎 网址 浏览器 书签 历史 站内搜', tray='托盘图标', noti='勿扰 消息 通知 位置 静音', clock='时间 番茄钟 天气 秒 格式', media='音乐 播放器 频谱',
              notion='规划 日历 待办', hub='工作区', input='触控板 鼠标 键盘 输入法 滚动', power='电池 省电 空闲 息屏 合盖 休眠 性能', defaults='浏览器 打开方式', startup='自启动 开机启动 自启',
              datetime='时区 语言 日期 天气 城市 经纬度', more='关于 系统信息')
 
@@ -207,7 +208,10 @@ class Sources:
     def __init__(self):
         self.apps, self.pages, self.use = [], self.settings_pages(), {}
         self.open_windows, self.asking = ([], {}), None
+        self.browser = browser.BrowserIndex()
         self.load()
+        if kit.option('launcher.show_browser', True):
+            self.browser.refresh_async()
 
     def load(self):
         out, names = [], set()
@@ -247,6 +251,8 @@ class Sources:
         """The launcher opens."""
         self.use = store.usage()
         self.look_at_windows()
+        if kit.option('launcher.show_browser', True):
+            self.browser.refresh_async()
 
     def look_at_windows(self):
         """In a thread: niri answers between two pictures, which is too slow to ask for every letter."""
@@ -356,6 +362,41 @@ class Sources:
         return out
 
     @staticmethod
+    def url_hit(raw):
+        parsed = browser.parse_url(raw)
+        if not parsed:
+            return None
+        full, label, is_local = parsed
+        return Hit('url', 'url:' + full, label, '直接访问 ' + full,
+                   'network-server-symbolic' if is_local else 'web-browser-symbolic',
+                   lambda u=full: start(['xdg-open', u]), '访问',
+                   lambda u=full: start(browser.incognito_argv(u)), '无痕打开',
+                   use='url:' + full, data=full)
+
+    @staticmethod
+    def bang_hit(raw):
+        parsed = browser.parse_bang(raw)
+        if not parsed:
+            return None
+        name, full, query = parsed
+        return Hit('url', 'bang:' + full, query, '在 %s 中搜索' % name, 'edit-find-symbolic',
+                   lambda u=full: start(['xdg-open', u]), '搜索',
+                   lambda u=full: start(browser.incognito_argv(u)), '无痕搜索',
+                   data=full)
+
+    def browser_sites(self, text, most=4, all_mode=False):
+        rows = self.browser.query(text, most=most, all_mode=all_mode)
+        out = []
+        for s, e in rows:
+            sub = ('书签 · ' if e.bookmark else '') + e.display
+            icon = 'starred-symbolic' if e.bookmark else 'web-browser-symbolic'
+            out.append((s, Hit('site', 'site:' + e.key, e.title, sub, icon,
+                               lambda u=e.url: start(['xdg-open', u]), '访问',
+                               lambda u=e.url: start(browser.incognito_argv(u)), '无痕打开',
+                               use='site:' + e.key, marks=marks(e.title, text) if text else (), data=e.url)))
+        return out
+
+    @staticmethod
     def web(text):
         name = kit.option('launcher.web', 'google')
         if name == 'custom':
@@ -365,7 +406,10 @@ class Sources:
             url = ENGINES.get(name, ENGINES['google'])
             label = ENGINE_NAMES.get(name, 'Google')
         full = url.replace('%s', quote(text)) if '%s' in url else (url + quote(text))
-        return Hit('web', 'web', text, '用 %s 搜索' % label, 'web-browser-symbolic', lambda: start(['xdg-open', full]), '搜索')
+        return Hit('web', 'web', text, '用 %s 搜索' % label, 'web-browser-symbolic',
+                   lambda u=full: start(['xdg-open', u]), '搜索',
+                   lambda u=full: start(browser.incognito_argv(u)), '无痕搜索',
+                   data=full)
 
     @staticmethod
     def command(text):
@@ -396,35 +440,59 @@ class Sources:
             return [Hit('emoji', 'emoji:' + sign, title, '', '', lambda s=sign: copy(s), '复制', sign=sign) for sign, title in emoji.query(text)], None
         if mode in '/、':
             return [h for _s, h in self.actions(text)] + [h for _s, h in self.settings(text)] if text else [h for _s, h in self.actions('')], None
+        if mode in '!！':
+            self.browser.refresh_async()
+            direct = self.url_hit(text) if text else None
+            sites = [h for _s, h in self.browser_sites(text, most=24, all_mode=True)]
+            return ([direct] if direct else []) + sites, None
         if mode in '?？':
-            return [self.web(text)] if text else [], None
+            if not text:
+                return [], None
+            bang = self.bang_hit(text)
+            return ([bang] if bang else []) + [self.web(text)], None
         if mode in '$￥':
             return [self.command(text)] if text else [], None
         if mode == '=':
             value = calc(text)
             return ([self.sum(text, value)] if value else []), [('sum', text, 0)] if text and not value else None
         text, out = raw.strip(), []
+        show_url = kit.option('launcher.show_url', True)
+        bang = self.bang_hit(text) if show_url else None
+        direct = self.url_hit(text) if (show_url and not bang) else None
+        if bang:
+            out.append(bang)
+        elif direct:
+            out.append(direct)
         show_calc = kit.option('launcher.show_calc', True)
-        value = calc(text) if (show_calc and looks_like_sum(text)) else None
+        value = calc(text) if (show_calc and not direct and looks_like_sum(text)) else None
         if value:
             out.append(self.sum(text, value))
         max_apps = max(3, min(15, int(kit.option('launcher.max_apps', 7) or 7)))
-        apps = self.find_apps(text, max_apps)
+        apps = self.find_apps(text, max_apps) if not bang else []
         rows = [(s, self.app(a, text)) for s, a in apps]
         good = 3.4 if len(text) > 1 else 6
-        rows += [(s * .9, h) for s, h in self.actions(text)[:3] if s > good] + [(s * .82, h) for s, h in self.settings(text)[:3] if s > good]
+        if not bang:
+            rows += [(s * .9, h) for s, h in self.actions(text)[:3] if s > good] + [(s * .82, h) for s, h in self.settings(text)[:3] if s > good]
         rows.sort(key=lambda r: -r[0])
+        site_rows = []
+        if kit.option('launcher.show_browser', True) and not bang and not value and len(text) >= 2:
+            raw_sites = self.browser_sites(text, most=4)
+            direct_key = browser._norm_key(direct.data) if direct else None
+            site_rows = [(s, h) for s, h in raw_sites if not (direct_key and browser._norm_key(h.data) == direct_key)][:3]
         if rows:                                                   # the best one leads, whatever it is
+            if not out and site_rows and rows[0][0] < 7.0 and site_rows[0][0] >= 8.5:
+                out.append(site_rows.pop(0)[1])
             out.append(rows[0][1])
-        first = out[-1] if rows else None
+        first = rows[0][1] if rows else None
         rest = [h for _s, h in rows if h is not first]
         out += [h for h in rest if h.kind == 'app'] + self.app_actions(apps, text) + [h for h in rest if h.kind != 'app']
-        if kit.option('launcher.show_windows', True) and len(text) > 1:
+        if kit.option('launcher.show_windows', True) and not bang and len(text) > 1:
             out += self.windows(text)[:3]
+        out += [h for _s, h in site_rows]
         ask = []
-        if show_calc and not value and re.search(r'\d.*(\s(to|in)\s+\w|换|转|到|等于|是多少)', text):
+        if show_calc and not value and not direct and not bang and re.search(r'\d.*(\s(to|in)\s+\w|换|转|到|等于|是多少)', text):
             ask.append(('sum', text, 0))
-        if kit.option('launcher.files', True) and len(text) > 1:
+        if kit.option('launcher.files', True) and not direct and not bang and len(text) > 1:
             max_files = max(1, min(12, int(kit.option('launcher.max_files', 4) or 4)))
             ask.append(('files', text, max_files))
         tail = [self.web(text)] if kit.option('launcher.show_web', True) else []
