@@ -60,8 +60,15 @@ class Pictures:
     def __init__(self, shrink=SHRINK):
         self.shrink = shrink
         self.seen, self.ids, self.proc, self.mem, self.path, self.marks, self.n = {}, [], None, None, None, {}, 0
+        self._stop_id, self._last_look = 0, 0.0
 
-    def want(self, ids):
+    def _cancel_stop(self):
+        if self._stop_id:
+            GLib.source_remove(self._stop_id)
+            self._stop_id = 0
+
+    def want(self, ids, fps=10):
+        self._cancel_stop()
         ids = sorted(ids)[:24]
         if ids == self.ids and (self.proc is None or self.proc.poll() is None):
             return
@@ -77,15 +84,19 @@ class Pictures:
             ns = os.environ.get('NIRI_SOCKET') or ''
             if os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') and (not ns or 'archipel/niri-' in ns):
                 env['LIVEWIN_HEX'] = '1'
-            self.proc = subprocess.Popen([str(LIVE), self.path, str(self.shrink), '30', *map(str, ids)], stdin=subprocess.PIPE,
+            self.proc = subprocess.Popen([str(LIVE), self.path, str(self.shrink), str(fps), *map(str, ids)], stdin=subprocess.PIPE,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         except OSError:
             self.proc = None
 
-    def look(self):
-        """Take what is new. True if there was something."""
+    def look(self, budget=4, min_gap=.07):
+        """Take up to `budget` newly captured frames, throttled so uploads never stall 165Hz springs."""
         if self.proc is None:
             return False
+        now = time.monotonic()
+        if now - self._last_look < min_gap:
+            return False
+        self._last_look = now
         if self.mem is None:
             try:
                 if os.path.getsize(self.path) != SLOT * len(self.ids):
@@ -94,7 +105,7 @@ class Pictures:
                     self.mem = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
             except OSError:
                 return False
-        new = False
+        new = 0
         for i, window in enumerate(self.ids):
             at = i * SLOT
             head = memoryview(self.mem)[at:at + 16].cast('I')
@@ -105,14 +116,28 @@ class Pictures:
             if head[0] == seq:
                 self.marks[window] = seq
                 self.seen[window] = Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.B8G8R8, GLib.Bytes.new(data), w * 3)
-                new = True
-        return new
+                new += 1
+                if new >= budget:
+                    break
+        return new > 0
 
     def forget(self, there):
         for window in [v for v in self.seen if v not in there]:
             del self.seen[window]
 
+    def stop_later(self, delay_ms=8000):
+        """Keep livewin warm briefly after close so immediate re-hovers skip EGL cold-boot, then exit cleanly."""
+        self._cancel_stop()
+        if self.proc is not None:
+            self._stop_id = GLib.timeout_add(delay_ms, self._stop_cb)
+
+    def _stop_cb(self):
+        self._stop_id = 0
+        self.stop()
+        return False
+
     def stop(self):
+        self._cancel_stop()
         proc, self.proc, self.mem, self.ids, self.marks = self.proc, None, None, [], {}
         if proc is not None:
             proc.stdin.close()                             # then it leaves, and takes its file along
@@ -189,6 +214,8 @@ class Deck:
         self.current, self.said, self.thumb, self.point = None, '', THUMB, None
         self.out, self.window, self.flip, self.fresh = False, None, False, True       # out: its own window shows it
         self.layout = None
+        self._mkey, self._mtops = None, None
+        self._anchor_mid, self._anchor_room = None, None
         self.pictures, self.held, self.timer, self.shut_off, self.total = Pictures(), None, 0, False, 0.0
 
     # --- colours
@@ -314,7 +341,9 @@ class Deck:
             if front:
                 s.said = self.said
             s.words.set(app, text, way)
-        self.w.t = max(74.0, self.sheets[self.current].words.wide() + 34)
+        # Keep the closed pill width frozen while expanded so hovering different windows never shakes the open stack.
+        if not self.open.t and not self.out:
+            self.w.t = max(74.0, self.sheets[self.current].words.wide() + 34)
 
     # --- motion
     def step(self, dt):
@@ -343,15 +372,25 @@ class Deck:
         busy = self.w.step(dt) or busy
         return self.open.step(dt, .002) or busy
 
+    def visible_ids(self):
+        """Only capture non-minimized windows so livewin never wastes capture sessions."""
+        return [i for i, v in self.windows.items() if not v.get('is_minimized')]
+
     # --- where everything is
     def measure(self):
-        """The rows of the open sheets, and how high all of it is."""
+        """The rows of the open sheets, and how high all of it is (cached across 165Hz frames)."""
         k = self.bar.k
-        room = self.room / k
+        room_px = self.room
+        sh = self.bar.screen_high()
+        mkey = (self.layout, len(self.windows), round(room_px, 1), k, sh,
+                tuple((s.id, s.id == self.current, tuple(tuple(c) for c in s.columns)) for s in self.sheets.values()))
+        if mkey == self._mkey and self._mtops is not None:
+            return self._mtops
+        room = room_px / k
         sizes = {i: ((v.get('layout') or {}).get('tile_size') or (v.get('layout') or {}).get('window_size') or (1200, 800)) for i, v in self.windows.items()}
         tall = max([sum(sizes[i][1] for i in col) for s in self.sheets.values() for col in s.columns] or [1000])
         full = sum(1 for s in self.sheets.values() if s.columns)
-        th = min(THUMB, max(40.0, (self.bar.screen_high() * .82 - 60 - full * (2 * PAD + APART)) / max(1, full))) / k
+        th = min(THUMB, max(40.0, (sh * .82 - 60 - full * (2 * PAD + APART)) / max(1, full))) / k
         gap, pad = GAP / k, PAD / k
         for s in self.sheets.values():
             scale = th / tall
@@ -373,6 +412,7 @@ class Deck:
             tops.append((y, h))
             y += h + APART / k
         self.thumb, self.total = th, y
+        self._mkey, self._mtops = mkey, tops
         return tops
 
     def peep(self):
@@ -408,9 +448,10 @@ class Deck:
         return [(x, y, w, h, r, reach) for s, x, y, w, h, r, d, e in boxes if s.a.x > .15 and (d < 2.5 or e > .02)][:8]
 
     # --- drawing
-    def paint(self, snap, scale, boxes=None):
+    def paint(self, snap, scale, boxes=None, fill_solid=False):
         boxes = boxes or self.boxes()
         light, accent = self.light, self.bar.settings.colors['accent']
+        surface_col = rgba(self.bar.settings.colors['surface']) if fill_solid else None
         above, rows, self.loose = -99.0, [], []
         for box in boxes:                                  # nothing shines through from below: the glass itself is not ours
             rows.append((box, above))
@@ -421,7 +462,9 @@ class Deck:
                 continue
             shape, area, closed = rounded(x, y, w, h, r), rect(x, y, w, h), 1 - clamp(e)
             hidden = top > y + .5
-            if hidden:                                     # only what looks out from behind those in front of it
+            # Opaque solid sheets paint back-to-front so front sheets naturally occlude back sheets with zero offscreen FBO masks.
+            mask = hidden and not fill_solid
+            if mask:                                       # only what looks out from behind those in front of it
                 snap.push_mask(Gsk.MaskMode.INVERTED_ALPHA)
                 for (_s, x2, y2, w2, h2, r2, d2, _e), _t in rows:
                     if d2 < d and y2 + h2 > y:
@@ -431,6 +474,12 @@ class Deck:
                 snap.pop()
             if seen < .995:
                 snap.push_opacity(seen)
+            if fill_solid:
+                if e > .02:
+                    snap.append_outset_shadow(shape, rgba('#000000', round(.26 * clamp(e), 3)), 0, 4, 0, 10)
+                snap.push_rounded_clip(shape)
+                snap.append_color(surface_col, area)
+                snap.pop()
             if d > .01 and closed > .01:
                 snap.push_rounded_clip(shape)
                 snap.append_color(rgba('#46558a' if light else '#96a5d2', round(min(d, 2) * (.13 if light else .10) * closed, 3)), area)
@@ -441,7 +490,7 @@ class Deck:
             snap.append_border(shape, [1 / self.bar.k] * 4, [line] * 4)
             if s.aim.x > .01:
                 snap.append_border(shape, [2.4] * 4, [rgba(accent, round(clamp(s.aim.x), 3))] * 4)
-            if hidden and e < .02 and d < 1:
+            if mask and e < .02 and d < 1:
                 snap.push_clip(rect(x, top, w, 900))
             said = clamp(1 - d * 1.3)
             if said > .01:
@@ -453,13 +502,13 @@ class Deck:
                 if said < .995:
                     snap.pop()
                 snap.pop()
-            if hidden and e < .02 and d < 1:
+            if mask and e < .02 and d < 1:
                 snap.pop()
             if e > .02:
                 self.windows_of(snap, s, x, y, w, h, d, e, scale)
             if seen < .995:
                 snap.pop()
-            if hidden:
+            if mask:
                 snap.pop()
         self.flip = False
         for i, t, k in self.loose:
@@ -530,7 +579,7 @@ class Deck:
         snap.push_rounded_clip(shape)
         seen = self.pictures.seen.get(i)
         if seen is not None:
-            snap.append_scaled_texture(seen, Gsk.ScalingFilter.TRILINEAR, area)
+            snap.append_scaled_texture(seen, Gsk.ScalingFilter.LINEAR, area)
         else:
             snap.append_color(rgba('#ffffff' if self.light else '#2a2d3a', .8), area)
             v = self.windows.get(i)
@@ -558,10 +607,15 @@ class Deck:
         """('window', id), ('space', id), ('head', id) or None."""
         for s in sorted(self.sheets.values(), key=lambda s: s.d.t):
             if s.box and s.box[0] <= x <= s.box[0] + s.box[2] and s.box[1] - 4 <= y <= s.box[1] + s.box[3] + 5:
+                best = None
                 for i, *_ in s.rows:
                     p = self.tiles[i].place if i in self.tiles else None
-                    if p and p[0] - 4 <= x <= p[0] + p[2] + 4 and p[1] - 3 <= y <= p[1] + p[3] + 3:
-                        return 'window', i
+                    if p and p[0] - 5 <= x <= p[0] + p[2] + 5 and p[1] - 4 <= y <= p[1] + p[3] + 4:
+                        dist = abs(x - (p[0] + p[2] / 2)) + abs(y - (p[1] + p[3] / 2))
+                        if best is None or dist < best[0]:
+                            best = (dist, i)
+                if best is not None:
+                    return 'window', best[1]
                 return ('head' if s.id == self.current else 'space'), s.id
         return None
 
@@ -582,7 +636,9 @@ class Deck:
     # --- opening and closing
     @property
     def room(self):
-        """How wide it may become (pixels): between its neighbours."""
+        """How wide it may become (pixels): between its neighbours (anchored while open to avoid layout jitter)."""
+        if self._anchor_room is not None and (self.open.t or self.out):
+            return self._anchor_room
         edges, half = self.bar.fuse.edges, self.bar.get_width() / 2
         k = self.bar.k
         left = edges.get(('start', 0), [None, Sp(0, 1, 1)])[1].t * k
@@ -592,6 +648,8 @@ class Deck:
 
     @property
     def middle(self):
+        if self._anchor_mid is not None and (self.open.t or self.out):
+            return self._anchor_mid
         one = next((v for v in self.bar.parts.get('center', ()) if getattr(v, 'deck', None) is self), None)
         return one.x + one.w / 2 if one is not None else self.bar.get_width() / 2 / self.bar.k
 
@@ -610,6 +668,10 @@ class Deck:
         if self.open.t or self.bar.edit or not self.sheets:
             return False
         self.read()
+        self._anchor_mid = None
+        self._anchor_room = None
+        self._anchor_mid = self.middle
+        self._anchor_room = self.room
         self.open.t = 1.0
         if self.window is None:
             self.window = Sheets(self)
@@ -641,7 +703,7 @@ class Deck:
 class Sheets:
     def __init__(self, deck):
         self.deck, self.lens, self.lent, self.tick, self.last, self.first, self.going, self.region = deck, None, (), 0, None, True, 0, None
-        self.inside, self.leaving, self.read_at = False, 0, 0.0
+        self.inside, self.leaving, self.read_at, self.warm_id, self.tuned = False, 0, 0.0, 0, False
         bar = deck.bar
         self.top = Gtk.Window(decorated=False, title='archipel windows')
         self.top.add_css_class('archipel')
@@ -680,13 +742,26 @@ class Sheets:
         if self.going:
             GLib.source_remove(self.going)
             self.going = 0
-        d.pictures.want(list(d.windows))
+        if self.warm_id:
+            GLib.source_remove(self.warm_id)
+            self.warm_id = 0
+        vis = d.visible_ids()
+        if d.pictures.proc is not None or not vis or not all(i in d.pictures.seen for i in vis):
+            d.pictures.want(vis)
+        else:
+            # All thumbnails are already cached: let the 165Hz opening spring run with zero capture contention.
+            def start_live():
+                self.warm_id = 0
+                if d.open.t:
+                    d.pictures.want(d.visible_ids())
+                return False
+            self.warm_id = GLib.timeout_add(180, start_live)
         d.measure()
         self.field.high = max(self.field.high if self.top.get_mapped() else 0, math.ceil(d.total * d.bar.k + d.bar.off + 46))
         self.field.queue_resize()
         self.top.set_default_size(-1, self.field.high)
         if not self.top.get_mapped():
-            self.first, self.region, self.inside, self.lent = True, None, False, ()
+            self.first, self.region, self.inside, self.lent, self.tuned = True, None, False, (), False
             self.top.present()
         elif not d.out:                                    # it was about to go: it takes over again with its next picture
             self.first = True
@@ -721,13 +796,16 @@ class Sheets:
         d, t = self.deck, clock.get_frame_time() / 1e6
         dt = min(.05, t - self.last) if self.last is not None else 1 / 60
         self.last = t
-        if t - self.read_at > .25 and d.open.t:
+        if t - self.read_at > .5 and d.open.t and not self.warm_id:
             self.read_at = t
-            d.pictures.want(list(d.windows))
+            d.pictures.want(d.visible_ids())
         busy = d.step(dt) if d.out else True
         if not d.out:
             self.first = True                              # whatever happened: the next picture settles who shows it
-        if d.pictures.look() or busy:
+        # Avoid uploading heavy livewin textures during the fast 165Hz open/close spring burst when cache exists.
+        fast = abs(d.open.v) > .45
+        got = False if (fast and d.pictures.seen) else d.pictures.look(budget=1 if fast else 4, min_gap=.10 if fast else .07)
+        if got or busy:
             self.field.queue_draw()
         if d.out and not d.open.t and d.open.x < .004 and abs(d.open.v) < .05:
             self.vanish()
@@ -749,17 +827,26 @@ class Sheets:
     def vanish(self):
         d = self.deck
         self.tick = 0
+        if self.warm_id:
+            GLib.source_remove(self.warm_id)
+            self.warm_id = 0
         d.open.snap(0)
         d.out = False
-        d.pictures.stop()
+        d._anchor_mid = None
+        d._anchor_room = None
+        d.write()
+        d.pictures.stop_later(8000)
         d.wake()                                           # the bar shows it again, and a moment later this window goes
         self.going = GLib.timeout_add(60, self.gone)
 
-    def gone(self):
-        self.going = 0
+    def unglass(self):
         if self.lens and self.lent:
             P.glass().lens_unset(self.lens)
-        self.lent = ()
+        self.lent, self.tuned = (), False
+
+    def gone(self):
+        self.going = 0
+        self.unglass()
         self.top.set_visible(False)
         return False
 
@@ -767,34 +854,45 @@ class Sheets:
         if self.tick:
             self.field.remove_tick_callback(self.tick)
             self.tick = 0
-        for t in (self.going, self.leaving):
+        for t in (self.going, self.leaving, self.warm_id):
             if t:
                 GLib.source_remove(t)
-        self.going = self.leaving = 0
+        self.going = self.leaving = self.warm_id = 0
+        self.unglass()
         self.top.destroy()
 
-    # --- the glass, lent to the bar
+    # --- the glass, lent to the bar (only for translucent liquid glass; solid themes render directly with zero Kawase blur)
     def glass(self, boxes):
         d, bar = self.deck, self.deck.bar
         surface = self.top.get_surface()
-        if surface is None or not P.melts() or bar.settings.glass not in P.MELTING:
+        if surface is None or not P.melts() or bar.settings.glass not in ('light', 'dark'):
+            self.unglass()
             return False
         lib, six, k = P.glass(), c.c_double * 6, bar.k
         mid = d.middle
-        shapes = [((x + mid) * k, y * k + bar.off, w * k, h * k, r * k, m * k) for x, y, w, h, r, m in d.shapes(boxes)]
+        shapes = tuple(
+            (round((x + mid) * k * 4) / 4, round((y * k + bar.off) * 4) / 4,
+             round(w * k * 4) / 4, round(h * k * 4) / 4, round(r * k * 4) / 4, round(m * k * 4) / 4)
+            for x, y, w, h, r, m in d.shapes(boxes)
+        )
         if not shapes:
+            self.unglass()
             return False
+        if shapes == self.lent:
+            return True
         self.lens = self.lens or lib.lens_new()
         light, smoke, edge, tune = P.clay(bar.settings.glass)
         l, t = min(s[0] for s in shapes), min(s[1] for s in shapes)
         r, b = max(s[0] + s[2] for s in shapes), max(s[1] + s[3] for s in shapes)
         if not lib.lens_set(self.lens, hash(surface), (c.c_double * 13)(l, t, r - l, b - t, 17, 1, light, smoke, 1, edge, 0, 0, 0), 0.0, 1, 1):
             return False
-        lib.lens_tune(self.lens, (c.c_double * 8)(*tune))
+        if not self.tuned:
+            lib.lens_tune(self.lens, (c.c_double * 8)(*tune))
+            self.tuned = True
         for i in range(max(len(shapes), len(self.lent))):
             lib.lens_shape(self.lens, i, 1, six(*(shapes[i] if i < len(shapes) else (0,) * 6)))
         lib.lens_lend(self.lens, 1)
-        self.lent = tuple(shapes)
+        self.lent = shapes
         return True
 
     # --- the pointer
@@ -911,17 +1009,19 @@ class Field(Gtk.Widget):
         scale = (surface.get_scale() if surface else 1.0) * bar.k
         boxes = d.boxes()
         solid = bar.settings.glass in ('black', 'white', 'material')
-        if not s.glass(boxes) or solid:
+        if solid:
+            s.unglass()
+        elif not s.glass(boxes):
             snap.save()
             self.go(snap, bar, d, scale)
             for x, y, w, h, r, _m in d.shapes(boxes):
                 snap.push_rounded_clip(rounded(x, y, w, h, r))
-                snap.append_color(rgba(bar.settings.colors['surface']) if solid else rgba('#f7f8fc' if d.light else '#15161c', P.VEIL + .05), rect(x, y, w, h))
+                snap.append_color(rgba('#f7f8fc' if d.light else '#15161c', P.VEIL + .05), rect(x, y, w, h))
                 snap.pop()
             snap.restore()
         snap.save()
         self.go(snap, bar, d, scale)
-        d.paint(snap, scale, boxes)
+        d.paint(snap, scale, boxes, fill_solid=solid)
         snap.restore()
         s.painted()
 
