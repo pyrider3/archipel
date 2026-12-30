@@ -492,6 +492,22 @@ def pixbuf_from_image_data(data):
         return None
 
 
+def _find_user_icon(name):
+    """Fallback scan of ~/.local/share/icons/hicolor & pixmaps in case an app dropped an icon without updating icon-theme.cache."""
+    base = Path.home() / '.local/share/icons/hicolor'
+    for sub in ('scalable/apps', '256x256/apps', '128x128/apps', '64x64/apps', '48x48/apps', '512x512/apps'):
+        d = base / sub
+        for ext in ('.svg', '.png'):
+            p = d / (name + ext)
+            if p.is_file():
+                return str(p)
+    for ext in ('.svg', '.png'):
+        p = Path.home() / '.local/share/icons' / (name + ext)
+        if p.is_file():
+            return str(p)
+    return None
+
+
 def icon_surface(name, size):
     """Cairo surface for an icon name / path, or None."""
     if not name:
@@ -515,12 +531,18 @@ def icon_surface(name, size):
                     if f is not None:
                         path = f.get_path()
                         break
+            if not path:
+                for candidate in (name, name.lower()):
+                    path = _find_user_icon(candidate)
+                    if path:
+                        break
         if path and os.path.exists(path):
             pb = GdkPixbuf.Pixbuf.new_from_file_at_size(path, size * 2, size * 2)
             surf = _surface_from_pixbuf(pb)
     except Exception:
         surf = None
-    _icon_cache[key] = surf
+    if surf is not None:
+        _icon_cache[key] = surf
     return surf
 
 
