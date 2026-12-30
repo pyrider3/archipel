@@ -6,11 +6,13 @@ draw at ever new sizes keeps every size it ever had.) All edges lie below all fi
 """
 import colorsys
 import math
+import os
 import random
 import re
 import time
 import urllib.parse
 from collections import OrderedDict
+from pathlib import Path
 
 import cairo
 import gi
@@ -409,6 +411,28 @@ def disc(image, color, key):
     return pic(('disc', key, color), 32, 32, paint)
 
 
+def _user_icon(gicon):
+    """Fallback scan of ~/.local/share/icons when Gtk.IconTheme has a stale cache or returns image-missing."""
+    names = []
+    if isinstance(gicon, str):
+        names = [gicon, gicon.lower()]
+    elif isinstance(gicon, Gio.ThemedIcon):
+        for n in gicon.get_names() or ():
+            names.extend((n, n.lower()))
+    base = Path.home() / '.local/share/icons/hicolor'
+    for n in dict.fromkeys(x for x in names if x and not x.endswith('-symbolic')):
+        for sub in ('scalable/apps', '256x256/apps', '128x128/apps', '64x64/apps', '48x48/apps', '512x512/apps'):
+            for ext in ('.svg', '.png'):
+                p = base / sub / (n + ext)
+                if p.is_file():
+                    return str(p)
+        for ext in ('.svg', '.png'):
+            p = Path.home() / '.local/share/icons' / (n + ext)
+            if p.is_file():
+                return str(p)
+    return None
+
+
 def program(gicon, key):
     """The icon of a program, 30 across."""
     def paint(cr):
@@ -422,6 +446,8 @@ def program(gicon, key):
                 icon = Gio.ThemedIcon.new(gicon) if isinstance(gicon, str) else gicon
                 found = theme.lookup_by_gicon(icon, 64, 2, Gtk.TextDirection.NONE, 0)
                 path = found.get_file().get_path() if found and found.get_file() else None
+            if not path or os.path.basename(path).startswith('image-missing'):
+                path = _user_icon(gicon)
             image = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 128, 128, True) if path else None
         except (GLib.Error, TypeError, AttributeError):
             pass
