@@ -769,6 +769,29 @@ def lid_set(battery_action, ac_action):
     return ok(['pkexec', str(HELPER), 'lid', battery_action, ac_action], timeout=120)
 
 
+# ================================================================== Fingerprint & PAM auth
+def fprint_status():
+    import fprint
+    return fprint.status()
+
+
+def fprint_pam_enabled(target):
+    import fprint
+    return fprint.pam_enabled(target)
+
+
+def fprint_pam_set(target, on):
+    """Toggle pam_fprintd.so in /etc/pam.d/sudo and/or /etc/pam.d/polkit-1 via pkexec."""
+    if target not in ('sudo', 'polkit', 'both'):
+        return False
+    return ok(['pkexec', str(HELPER), 'pam-fprint', target, 'on' if on else 'off'], timeout=120)
+
+
+def fprint_delete(finger):
+    import fprint
+    return fprint.delete_finger(finger)
+
+
 # ================================================================== Default apps
 DESKTOP_DIRS = [HOME / '.local/share/applications', HOME / '.local/share/flatpak/exports/share/applications',
                 Path('/var/lib/flatpak/exports/share/applications'), Path('/usr/local/share/applications'), Path('/usr/share/applications')]

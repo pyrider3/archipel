@@ -10,6 +10,7 @@ from another console. --quick: without the coming, before the computer sleeps. -
 --open FILE when it has been unlocked.
 """
 import argparse
+import json
 import math
 import os
 import random
@@ -32,6 +33,7 @@ from gi.repository import Gdk, Gio, GLib, GLibUnix, Graphene, Gtk, Gtk4SessionLo
 
 import capture  # noqa: E402
 import facts  # noqa: E402
+import fprint  # noqa: E402
 import password  # noqa: E402
 import pix  # noqa: E402
 import spectrum  # noqa: E402
@@ -73,6 +75,8 @@ class Lock(Z.Zihui):
         self.since, self.beat, self.asleep = time.time(), time.monotonic(), 0.0
         self.jolt, self.shake, self.hint = Spring(0, 7, .8), Spring(0, 26, .28), Spring(0, 9, 1)
         self.unlocked, self.locked, self.windows, self.veil = False, False, [], None
+        self.fp, self.fp_ready, self.fp_note, self.fp_note_until = None, False, '', 0.0
+        self.fp_enabled = self._read_fp_enabled()
         super().__init__(app)
         self.frames = kit.Frames(self, self.step, self.pace)
         self.add_css_class('zihui-lock')
@@ -88,13 +92,26 @@ class Lock(Z.Zihui):
     def home(self):
         return Gdk.Display.get_default()
 
+    @staticmethod
+    def _read_fp_enabled():
+        try:
+            ls = json.loads((Path.home() / '.config/archipel/settings.json').read_text()).get('lockscreen') or {}
+            if isinstance(ls, dict):
+                return bool(ls.get('fingerprint', True))
+        except Exception:
+            pass
+        return True
+
     def pulse(self):
         self.beat = time.monotonic()
         away = time.clock_gettime(time.CLOCK_BOOTTIME) - self.beat
-        if self.asleep and away - self.asleep > 3 and self.gl and self.picture is not None and not self.unlocked:
-            self.gl.forget()                               # the computer has slept: graphics memory may be lost
-            self.picture = self.next = None
-            self.swap = 0.0
+        if self.asleep and away - self.asleep > 3 and not self.unlocked:
+            if self.gl and self.picture is not None:
+                self.gl.forget()                               # the computer has slept: graphics memory may be lost
+                self.picture = self.next = None
+                self.swap = 0.0
+            if self.fp:
+                self.fp.ensure_awake(delay_ms=1500)            # backup in case PrepareForSleep(False) was missed
         self.asleep = away
         self.wake()
         return True
@@ -191,13 +208,48 @@ class Lock(Z.Zihui):
         self.locked = True
         if self.args.up:
             Path(self.args.up).touch()
+        if self.fp_enabled and self.fp is None and not self.unlocked:
+            self.fp = fprint.Verifier(self._fp_match, self._fp_state, max_tries=5, watch_sleep=True)
+            self.fp.start()
+
+    def _fp_match(self):
+        if self.unlocked:
+            return
+        self.touched = time.monotonic()
+        self.fp_note = ''
+        self.ripple(*self.middle(), 1.0)
+        self.release_screen()
+
+    def _fp_state(self, kind, text):
+        if self.unlocked:
+            return
+        self.touched = time.monotonic()
+        if kind == 'ready':
+            self.fp_ready = True
+        elif kind == 'unavailable':
+            self.fp_ready = False
+        elif kind == 'no-match':
+            self.fp_note = text
+            self.fp_note_until = time.monotonic() + 2.8
+            self.jolt.x, self.shake.x = .42, .85
+            self.ripple(*self.middle(), .75)
+        elif kind == 'retry':
+            self.fp_note = text
+            self.fp_note_until = time.monotonic() + 2.5
+        elif kind in ('locked-out', 'error'):
+            self.fp_ready = False
+            self.fp_note = text
+            self.fp_note_until = time.monotonic() + 4.0
+        self.wake()
 
     # ------------------------------------------------------------------ unlock
     def release_screen(self):
         """The password was right: first the same picture on the desktop's side, then the lock goes."""
         if self.unlocked:
             return
-        self.unlocked, self.phase, self.secret = True, 'open', ''
+        if self.fp:
+            self.fp.stop()
+        self.unlocked, self.phase, self.secret, self.fp_note = True, 'open', '', ''
         if not self.locked:
             self.app.quit()
             return
@@ -233,6 +285,8 @@ class Lock(Z.Zihui):
             self.app.quit()
 
     def gone(self):
+        if self.fp:
+            self.fp.stop()
         if self.veil:
             self.veil.set_visible(False)
         self.app.quit()
@@ -289,7 +343,7 @@ class Lock(Z.Zihui):
             c = chr(Gdk.keyval_to_unicode(val))
             if c.isprintable() and c != '\0' and len(self.secret) < 256:
                 self.secret += c
-                self.phase, self.text = 'typing', ''
+                self.phase, self.text, self.fp_note = 'typing', '', ''
                 self.put()
         return True
 
@@ -354,6 +408,8 @@ class Lock(Z.Zihui):
     def step(self, dt):
         for s in (self.jolt, self.shake, self.hint):
             s.step(dt)
+        if self.fp_note and time.monotonic() >= self.fp_note_until:
+            self.fp_note = ''
         self.hint.t = 1.0 if not self.secret and self.phase == 'idle' and self.open_ >= 1 and self.is_open and time.monotonic() - self.touched < 6 else 0.0
         live = [r for r in self.row if r['end'] is None]
         gap = min(74, self.W * .40 / max(1, len(live)))
@@ -397,7 +453,17 @@ class Lock(Z.Zihui):
     def row_paint(self, s):
         x, y = self.middle()
         caps = self.capitals()
-        text, c, alpha = ('大写锁定开着', Z.GOLD, 1.0) if caps and self.phase != 'wrong' else (self.text, RED, 1.0) if self.phase == 'wrong' else ('直接输入密码', Z.WHITE, clamp(self.hint.x))
+        fp_msg = self.fp_note if (self.fp_note and time.monotonic() < self.fp_note_until) else ''
+        idle_hint = '轻触指纹或输入密码' if self.fp_ready else '直接输入密码'
+        if caps and self.phase != 'wrong':
+            text, c, alpha = '大写锁定开着', Z.GOLD, 1.0
+        elif self.phase == 'wrong':
+            text, c, alpha = self.text, RED, 1.0
+        elif fp_msg:
+            is_bad = ('不匹配' in fp_msg or '过多' in fp_msg or '断开' in fp_msg)
+            text, c, alpha = fp_msg, (RED if is_bad else Z.GOLD), 1.0
+        else:
+            text, c, alpha = idle_hint, Z.WHITE, clamp(self.hint.x)
         there = clamp((self.open_ - .5) * 2) if not self.is_open else 1.0
         n = sum(1 for r in self.row if r['end'] is None)
         ground = max(clamp(sum(r['s'].x for r in self.row)), alpha if text else 0) * there
@@ -424,7 +490,7 @@ class Lock(Z.Zihui):
             self.line(s, r['c'], 0, 0, size, col, (1 - gone) * there)
             s.restore()
         if text and alpha > .01:
-            self.line(s, text, x, y + (64 if n or caps or self.phase == 'wrong' else 0), 24 if self.phase != 'idle' or caps else 30, c, alpha * there, 800)
+            self.line(s, text, x, y + (64 if n or caps or self.phase == 'wrong' or fp_msg else 0), 24 if self.phase != 'idle' or caps or fp_msg else 30, c, alpha * there, 800)
 
     def capitals(self):
         try:

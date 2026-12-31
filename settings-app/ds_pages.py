@@ -844,7 +844,7 @@ def part_items(app, name, page):
     elif name == 'bell':
         show = [Seg('有新通知时', None, [('number', '写几条'), ('dot', '一个蓝点'), ('none', '不提示')], *o('count', 'number'), 'number'),
                 Switch('没有新通知时收起来', '勿扰时仍然显示', *o('hide', False), False)]
-        isle = [Group(Item('通知弹出的样式和声音', '在「桌面组件 → 通知」', None, [('去看看', lambda: app.go('noti'), False)], on_click=lambda: app.go('noti')))]
+        isle = [Group(Item('通知弹出的样式和声音', '在「浮岛与工具 → 通知」', None, [('去看看', lambda: app.go('noti'), False)], on_click=lambda: app.go('noti')))]
     elif name == 'status':
         show = [Switch(t, None, *o(k, True), True) for k, t in (('bluetooth', '蓝牙'), ('wifi', 'Wi-Fi'), ('volume', '音量'), ('brightness', '亮度'))] + [
             Switch('一直写出音量数字', None, *o('number', False), False), Switch('调节时旁边出现长条', None, *o('bars', True), True)]
@@ -1226,16 +1226,21 @@ def page_grok(app):
               Switch('启动时自动连接本机桥接', '发消息需要它', lambda: get('autostart_bridge', True), lambda v: set_('autostart_bridge', v), True)))
 
 
+# Sidebar visual section separators (drawn right before these category keys)
+SIDE_SEPARATORS = {'look', 'net', 'lock'}
+
 CATEGORIES = [
     ('home', '首页', 'home', [('home', '首页', SP.page_home)]),
-    ('look', '外观与壁纸', 'palette', [('theme', '主题与风格', CP.page_theme), ('wallpaper', '壁纸', page_wallpaper)]),
-    ('bar', '顶栏', 'bar', [('parts', '组件与排列', Parts), ('bar', '样式与外观', page_bar), ('monitors', '多屏布局', CP.page_monitors), ('custom', '自定义组件', page_custom)]),
-    ('win', '窗口与工作区', 'window', [('glass', '透明与模糊', page_glass), ('niri', '边框与间距', page_niri), ('rules', '窗口规则', CP.page_rules), *([] if B.UMBRIEL else [('switch', '切换窗口', page_switch)]), ('columns', '排列与鼠标', page_columns), ('motion', '动画与手感', page_motion)]),
-    ('desktop', '桌面组件', 'grid', [('noti', '通知', page_notifications), ('dock', '程序坞与 OSD', page_dock), ('launcher', '启动器', page_launcher), ('lock', '锁屏', CP.page_lock), ('tools', '截图、录屏与 AI', page_tools)]),
+    ('look', '外观与风格', 'palette', [('theme', '主题与风格', CP.page_theme), ('wallpaper', '壁纸', page_wallpaper), ('glass', '透明与模糊', page_glass), ('presets', '方案与备份', CP.page_presets)]),
+    ('bar', '顶栏', 'bar', [('parts', '组件与排列', Parts), ('bar', '样式与外观', page_bar), ('monitors', '多屏顶栏', CP.page_monitors), ('custom', '自定义组件', page_custom)]),
+    ('desktop', '浮岛与工具', 'grid', [('dock', '程序坞与 OSD', page_dock), ('launcher', '启动器', page_launcher), ('noti', '通知', page_notifications), ('tools', '截图、录屏与 AI', page_tools)]),
+    ('win', '窗口与工作区', 'window', [('niri', '边框与间距', page_niri), ('rules', '窗口规则', CP.page_rules), *([] if B.UMBRIEL else [('switch', '切换窗口', page_switch)]), ('columns', '排列与鼠标', page_columns), ('motion', '动画与手感', page_motion)]),
     ('net', '网络与蓝牙', 'wifi', [('wifi', 'Wi‑Fi 与网络', SP.page_wifi), ('bt', '蓝牙', SP.page_bt)]),
-    ('av', '声音与显示', 'speaker', [('sound', '声音', SP.page_sound), ('display', '显示与夜间模式', SP.page_display)]),
-    ('dev', '输入与电源', 'keyboard', [('input', '键盘与触控板', SP.page_input), ('shortcuts', '快捷键', CP.page_shortcuts), ('power', '电源与电池', SP.page_power)]),
-    ('sys', '系统与方案', 'layers', [('presets', '方案与备份', CP.page_presets), ('services', '服务与状态', CP.page_services), ('datetime', '日期、语言与天气', SP.page_datetime), ('defaults', '默认应用', SP.page_defaults), ('startup', '开机启动', SP.page_startup), ('more', '关于与更多', SP.page_more)]),
+    ('av', '显示与声音', 'monitor', [('display', '显示与夜间模式', SP.page_display), ('sound', '声音', SP.page_sound)]),
+    ('dev', '输入与快捷键', 'keyboard', [('input', '键盘与触控板', SP.page_input), ('shortcuts', '快捷键', CP.page_shortcuts)]),
+    ('lock', '锁屏与认证', 'lock', [('lock', '锁屏与认证', CP.page_lock)]),
+    ('power', '电源与电池', 'battery', [('power', '电源与电池', SP.page_power)]),
+    ('sys', '系统与维护', 'layers', [('defaults', '默认应用', SP.page_defaults), ('startup', '开机启动', SP.page_startup), ('datetime', '日期、语言与天气', SP.page_datetime), ('services', '服务与状态', CP.page_services), ('more', '关于与更多', SP.page_more)]),
 ]
 # names that pages had in former times, and the parts of the bar: `archipel settings clock` opens the page of the parts with the clock
 ALIASES = {
@@ -1257,6 +1262,9 @@ ALIASES = {
     'palette': ('theme', ''),
     'colors': ('theme', ''),
     'lockscreen': ('lock', ''),
+    'fingerprint': ('lock', ''),
+    'fprint': ('lock', ''),
+    'auth': ('lock', ''),
     'keybinds': ('shortcuts', ''),
     'profiles': ('presets', ''),
 }

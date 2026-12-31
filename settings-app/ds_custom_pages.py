@@ -246,14 +246,14 @@ def page_monitors(app):
             Group(
                 Switch('在此屏幕显示顶栏', '关闭后仅移除该屏幕上的顶栏', *C('output."%s".enabled' % name, True), True),
                 Choice('此屏幕顶栏布局', '可为副屏单独设置精简组件布局', MON_LAYOUTS, get_preset, set_preset, 'default'),
-                Button('设置此屏幕的独立壁纸', '前往「外观与壁纸 → 壁纸」按屏幕选择壁纸', '选壁纸', lambda: app.go('wallpaper')),
+                Button('设置此屏幕的独立壁纸', '前往「外观与风格 → 壁纸」按屏幕选择壁纸', '选壁纸', lambda: app.go('wallpaper')),
             ),
         ]
 
     return Page(
-        '多屏布局',
+        '多屏顶栏',
         *mon_items,
-        Group(Info('如需调整分辨率、刷新率、缩放和屏幕相对位置，请前往「声音与显示 → 显示与夜间模式」。', 46), card=False),
+        Group(Info('如需调整分辨率、刷新率、缩放和屏幕相对位置，请前往「显示与声音 → 显示与夜间模式」。', 46), card=False),
     )
 
 
@@ -420,6 +420,8 @@ LOCK_FORMATS = [
 
 
 def page_lock(app):
+    import fprint
+
     is_wall = lambda: B.ncfg_get('lockscreen.style', 'hyprlock') != 'zihui' and B.ncfg_get('lockscreen.bg_source', 'wallpaper') != 'solid'
     is_solid = lambda: B.ncfg_get('lockscreen.style', 'hyprlock') != 'zihui' and B.ncfg_get('lockscreen.bg_source', 'wallpaper') == 'solid'
     known_fmts = {'%H:%M', '%H:%M:%S', '%I:%M %p'}
@@ -446,12 +448,305 @@ def page_lock(app):
     def plain():
         return not zihui()
 
+    # --- Fingerprint & authentication state (loaded lazily so search builds stay instant)
+    fp = {
+        'loaded': False,
+        'loading': False,
+        'available': False,
+        'name': '',
+        'fingers': [],
+        'stages': 5,
+        'pam_so': True,
+        'pam_sudo': fprint.pam_enabled('sudo'),
+        'pam_polkit': fprint.pam_enabled('polkit'),
+        'pick': 'right-index-finger',
+        'verifier': None,
+        'enroller': None,
+        'live_title': '',
+        'live_sub': '',
+        'live_kind': '',
+        'pam_busy': False,
+    }
+
+    fp_device_grp = Group(Info('正在检测指纹传感器…', 44))
+    fp_list_grp = Group()
+    fp_live_grp = Group()
+
+    def _on_lock_page():
+        try:
+            return not app.closing and app.flat[app.cur][0] == 'lock'
+        except Exception:
+            return False
+
+    def _stop_active():
+        v, fp['verifier'] = fp['verifier'], None
+        if v:
+            v.stop()
+        e, fp['enroller'] = fp['enroller'], None
+        if e:
+            e.cancel()
+        fp['live_title'] = fp['live_sub'] = fp['live_kind'] = ''
+
+    def _watch_leave():
+        if not fp['verifier'] and not fp['enroller']:
+            return False
+        if not _on_lock_page():
+            _stop_active()
+            _rebuild_fp()
+            return False
+        return True
+
+    def _finger_options():
+        enrolled = set(fp['fingers'])
+        return [(fid, label + ('（已录入）' if fid in enrolled else '')) for fid, label in fprint.FINGERS]
+
+    def _pick_default_finger():
+        enrolled = set(fp['fingers'])
+        for fid, _ in fprint.FINGERS:
+            if fid not in enrolled:
+                return fid
+        return fprint.FINGERS[0][0]
+
+    def _rebuild_fp():
+        # 1. Device status row
+        if not fp['loaded']:
+            fp_device_grp.rows = [Info('正在检测指纹传感器…', 44)]
+        elif not fp['available']:
+            fp_device_grp.rows = [Item('未检测到指纹传感器', '需要受 libfprint 支持的指纹硬件，且已安装 fprintd', None,
+                                       [('重新检测', lambda: _refresh_fp(True), False)])]
+        else:
+            n = len(fp['fingers'])
+            sub = '%s · 已录入 %d 枚指纹' % (fp['name'], n) if n else '%s · 尚未录入指纹' % fp['name']
+            acts = []
+            if n and not fp['enroller']:
+                if fp['verifier']:
+                    acts.append(('停止测试', _stop_test, False))
+                else:
+                    acts.append(('测试识别', _start_test, False))
+            acts.append(('刷新', lambda: _refresh_fp(True), False))
+            fp_device_grp.rows = [Item('指纹传感器已就绪', sub, None, acts)]
+
+        # 2. Live verify/enroll banner row
+        if fp['live_title']:
+            cancel_act = [('取消', _stop_all_and_redraw, False)] if (fp['verifier'] or fp['enroller']) else []
+            fp_live_grp.rows = [Item(fp['live_title'], fp['live_sub'], None, cancel_act)]
+        else:
+            fp_live_grp.rows = []
+
+        # 3. Enrolled fingers & enrollment actions
+        if fp['available']:
+            rows = []
+            for fid in fp['fingers']:
+                rows.append(Item(fprint.finger_label(fid), fid, None,
+                                 [('删除', lambda f=fid: _delete_finger(f), False)]))
+            if not fp['fingers']:
+                rows.append(Info('还没有录入指纹。在下方选择手指并点击「开始录入」即可。', 44))
+            pick_choice = Choice(
+                '选择要录入的手指',
+                '已录入的手指重新录入会被新样本覆盖；换不同角度按压可提升识别率',
+                _finger_options(),
+                lambda: fp['pick'],
+                lambda v: (fp.__setitem__('pick', v), None)[1],
+                fp['pick'],
+            )
+            rows.append(pick_choice)
+            if fp['enroller']:
+                rows.append(Button('正在录入「%s」' % fprint.finger_label(fp['pick']), fp['live_sub'] or '请反复轻放并抬起手指', '取消录入', _stop_all_and_redraw))
+            else:
+                rows.append(Button('录入新指纹', '需要输入一次登录密码授权，随后按提示连续轻触传感器约 %d 次' % fp['stages'], '开始录入', _start_enroll))
+            fp_list_grp.rows = rows
+        else:
+            fp_list_grp.rows = []
+
+        sudo_sw.value = fp['pam_sudo']
+        polkit_sw.value = fp['pam_polkit']
+        app.request_draw()
+
+    def _stop_all_and_redraw():
+        _stop_active()
+        _rebuild_fp()
+
+    def _stop_test():
+        _stop_active()
+        _rebuild_fp()
+
+    def _start_test():
+        if not fp['fingers']:
+            app.toast('请先录入至少一枚指纹')
+            return
+        _stop_active()
+        fp['live_kind'] = 'test'
+        fp['live_title'] = '指纹识别测试中'
+        fp['live_sub'] = '请轻触指纹传感器…'
+
+        def on_match():
+            fp['verifier'] = None
+            fp['live_title'] = '指纹识别通过'
+            fp['live_sub'] = '传感器与当前指纹样本工作正常'
+            app.toast('指纹识别通过 ✓')
+            _rebuild_fp()
+
+        def on_state(kind, text):
+            if kind == 'ready':
+                fp['live_sub'] = '请轻触指纹传感器进行验证…'
+            elif kind in ('no-match', 'retry'):
+                fp['live_sub'] = text
+            elif kind in ('locked-out', 'error', 'unavailable'):
+                fp['verifier'] = None
+                fp['live_title'] = '指纹测试已结束'
+                fp['live_sub'] = text or '设备不可用'
+            _rebuild_fp()
+
+        v = fprint.Verifier(on_match, on_state, max_tries=3)
+        fp['verifier'] = v
+        v.start()
+        GLib.timeout_add(400, _watch_leave)
+        _rebuild_fp()
+
+    def _start_enroll():
+        if fp['enroller']:
+            return
+        _stop_active()
+        fid = fp['pick']
+        fp['live_kind'] = 'enroll'
+        fp['live_title'] = '正在录入：%s' % fprint.finger_label(fid)
+        fp['live_sub'] = '请在弹出的认证窗口中授权…'
+
+        def on_progress(stage, total, text):
+            fp['live_title'] = '正在录入：%s（%d/%d）' % (fprint.finger_label(fid), stage, total)
+            fp['live_sub'] = text
+            _rebuild_fp()
+
+        def on_done(okv, text):
+            fp['enroller'] = None
+            fp['live_title'] = ''
+            fp['live_sub'] = ''
+            app.toast(text)
+            _refresh_fp(True)
+
+        e = fprint.Enroller(fid, on_progress, on_done)
+        fp['enroller'] = e
+        e.start()
+        GLib.timeout_add(400, _watch_leave)
+        _rebuild_fp()
+
+    def _delete_finger(fid):
+        _stop_active()
+        app.toast('正在删除 %s（可能需要认证）…' % fprint.finger_label(fid))
+
+        def work():
+            okv, msg = S.fprint_delete(fid)
+            GLib.idle_add(app.toast, msg)
+            _refresh_fp(True)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _toggle_pam(target, label, sw, val):
+        if fp['pam_busy']:
+            actual = fp['pam_' + target]
+            GLib.idle_add(lambda: (setattr(sw, 'value', actual), app.request_draw(), False)[2])
+            return None
+        if val and not fp['pam_so']:
+            GLib.idle_add(app.toast, '未找到 /usr/lib/security/pam_fprintd.so，请先安装 fprintd')
+            GLib.idle_add(lambda: (setattr(sw, 'value', False), app.request_draw(), False)[2])
+            return None
+        if val and fp['loaded'] and not fp['fingers']:
+            GLib.idle_add(app.toast, '请先在下方录入至少一枚指纹，再开启 %s' % label)
+            GLib.idle_add(lambda: (setattr(sw, 'value', False), app.request_draw(), False)[2])
+            return None
+        fp['pam_busy'] = True
+        GLib.idle_add(app.toast, '请在弹出的认证窗口中确认修改 %s' % label)
+        try:
+            okv = S.fprint_pam_set(target, val)
+            actual = S.fprint_pam_enabled(target)
+            fp['pam_' + target] = actual
+
+            def finish():
+                fp['pam_busy'] = False
+                sw.value = actual
+                if okv:
+                    app.toast('%s已%s' % (label, '开启' if actual else '关闭'))
+                else:
+                    app.toast('认证已取消，%s未更改' % label)
+                app.request_draw()
+                return False
+
+            GLib.idle_add(finish)
+        except Exception:
+            fp['pam_busy'] = False
+            actual = fp['pam_' + target]
+            GLib.idle_add(lambda: (setattr(sw, 'value', actual), app.request_draw(), False)[2])
+        return None
+
+    def _refresh_fp(force=False):
+        if fp['loading'] and not force:
+            return
+        fp['loading'] = True
+
+        def work():
+            st = S.fprint_status()
+
+            def apply():
+                fp['loading'] = False
+                fp['loaded'] = True
+                fp['available'] = st['available']
+                fp['name'] = st['name']
+                fp['fingers'] = st['fingers']
+                fp['stages'] = st['stages']
+                fp['pam_so'] = st['pam_so']
+                fp['pam_sudo'] = st['pam_sudo']
+                fp['pam_polkit'] = st['pam_polkit']
+                if fp['pick'] in st['fingers'] and len(st['fingers']) < len(fprint.FINGERS):
+                    fp['pick'] = _pick_default_finger()
+                _rebuild_fp()
+                return False
+
+            GLib.idle_add(apply)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # Load lazily once the user actually views the lock page (never blocks startup search indexing)
+    def _poll_open():
+        if app.closing:
+            return False
+        if _on_lock_page() and not fp['loaded'] and not fp['loading']:
+            _refresh_fp()
+            return False
+        return True
+
+    GLib.timeout_add(350, _poll_open)
+
+    sudo_sw = Switch(
+        '终端 sudo 指纹认证',
+        '修改 /etc/pam.d/sudo：执行 sudo 时优先刷指纹，失败或 15 秒超时自动回退密码',
+        lambda: fp['pam_sudo'],
+        lambda v: _toggle_pam('sudo', 'sudo 指纹认证', sudo_sw, v),
+        False,
+    )
+    polkit_sw = Switch(
+        '管理员密码弹窗（Polkit）指纹',
+        '修改 /etc/pam.d/polkit-1：系统提权弹窗支持直接轻触指纹，或随时敲密码回车',
+        lambda: fp['pam_polkit'],
+        lambda v: _toggle_pam('polkit', '管理员弹窗指纹', polkit_sw, v),
+        False,
+    )
+
     return Page(
-        '锁屏',
-        Section('样式', '字绘：屏幕碎成字，聚成壁纸和时间，密码对了再拼回来（和 Win+P 是同一个）。锁着时不显示消息内容、日程和窗口标题'),
+        '锁屏与认证',
+        Section('锁屏样式', '字绘：屏幕碎成字，聚成壁纸和时间，验证通过再拼回来（和 Win+P 是同一个）。锁着时不显示消息内容、日程和窗口标题'),
         Group(
             Seg('锁屏样式', None, [('zihui', '字绘'), ('hyprlock', '简洁')], *C('lockscreen.style', 'hyprlock'), 'hyprlock'),
         ),
+        Section('指纹与系统认证', '通过 fprintd 接入指纹解锁与提权认证；修改 sudo / Polkit 规则时不会改动全局 system-auth'),
+        fp_device_grp,
+        fp_live_grp.when(lambda: bool(fp['live_title'])),
+        Group(
+            Switch('锁屏指纹解锁', '字绘与简洁锁屏均支持，与键盘密码并行生效，无需等待超时', *C('lockscreen.fingerprint', True), True),
+            sudo_sw,
+            polkit_sw,
+        ),
+        Section('已录入的指纹', '可录入多根手指以便不同握持姿势解锁；录入与删除需要验证当前账户权限').when(lambda: fp['available']),
+        fp_list_grp.when(lambda: fp['available']),
         Section('背景与模糊（简洁样式）', '修改模糊度或亮度后，后台会话服务会在 1 秒内重新生成锁屏底图').when(plain),
         Group(
             Seg('锁屏背景来源', None, [('wallpaper', '当前壁纸（模糊）'), ('solid', '纯色背景')], *C('lockscreen.bg_source', 'wallpaper'), 'wallpaper').when(plain),
@@ -478,8 +773,8 @@ def page_lock(app):
         ).when(plain),
         Section('预览与自动锁屏'),
         Group(
-            Button('立即测试锁屏', '直接进入锁屏界面，输入登录密码解锁', '锁屏预览', test_lock),
-            Item('自动锁屏与睡眠前锁屏策略', '在「输入与电源 → 电源与电池」中统一管理', None,
+            Button('立即测试锁屏', '直接进入锁屏界面，支持指纹或登录密码解锁', '锁屏预览', test_lock),
+            Item('自动锁屏与睡眠前锁屏策略', '在「电源与电池」中统一管理', None,
                  [('去设置', lambda: app.go('power'), False)], on_click=lambda: app.go('power')),
         ),
     )

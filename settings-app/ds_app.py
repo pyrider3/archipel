@@ -53,8 +53,8 @@ CX0 = SIDE_W + 24
 CW = PW - CX0 - 28
 VIEW_TOP0, VIEW_BOT = 74.0, PH - 14.0
 VIEW_TOP = VIEW_TOP0
-CAT_H = 38.0                       # sidebar category row
-SUB_H = 31.0                       # expanded sub-page row inside sidebar
+CAT_H = 36.0                       # sidebar category row
+SUB_H = 30.0                       # expanded sub-page row inside sidebar
 TAB_Y, TAB_H = 80.0, 32.0
 PAD_WIN = 30                       # room around the panel for its shadow
 BLACK = (.016, .016, .022)
@@ -81,7 +81,7 @@ SYNONYMS = {
     'noti': '通知 弹窗 气泡 勿扰 静音 声音 铃声 历史 notification dnd',
     'dock': '程序坞 底部栏 任务栏 预留空间 固定应用 osd 音量弹窗 亮度弹窗 dock',
     'launcher': '启动器 搜索 剪贴板 计算器 搜索引擎 launcher clipboard',
-    'lock': '锁屏 字绘 hyprlock 模糊 欢迎语 密码 lockscreen',
+    'lock': '锁屏 字绘 hyprlock 模糊 欢迎语 密码 指纹 认证 sudo polkit fprint fingerprint lockscreen auth',
     'tools': '截图 录屏 翻译 ai claude deepseek 密钥 一句话 screenshot record',
     'wifi': 'wifi 网络 无线 热点 vpn 飞行模式 network hotspot',
     'bt': '蓝牙 耳机 鼠标 设备 配对 bluetooth',
@@ -964,8 +964,18 @@ class App:
         cr.clip()
         iy = SIDE_TOP - self.side_scroll.x
         cur_ci = self.cat_of[self.cur]
+        seps = getattr(ds_pages, 'SIDE_SEPARATORS', ())
         self.side_ys = []
-        for ci, (_ck, ctitle, icon, subs) in enumerate(self.cats):
+        for ci, (ck, ctitle, icon, subs) in enumerate(self.cats):
+            if ck in seps:
+                sep_y = iy + 4.5
+                if SIDE_TOP - 4 <= sep_y <= side_bot:
+                    cr.set_source_rgba(*txt, .09)
+                    cr.set_line_width(1)
+                    cr.move_to(20, sep_y)
+                    cr.line_to(SIDE_W - 20, sep_y)
+                    cr.stroke()
+                iy += 10.0
             self.side_ys.append(iy + self.side_scroll.x)
             is_cur_cat = (ci == cur_ci) and not self.searching
             has_subs = len(subs) > 1

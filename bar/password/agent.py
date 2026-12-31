@@ -17,13 +17,18 @@ if _LAYER not in os.environ.get('LD_PRELOAD', '') and os.path.exists(_LAYER):
 os.environ['LD_PRELOAD'] = os.environ.get('LD_PRELOAD', '').replace(_LAYER, '').strip()
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))                 # a crash must not leave a password in a core dump
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(Path(__file__).resolve().parents[2] / 'notifd')]
+sys.path[:0] = [str(HERE), str(Path(__file__).resolve().parents[2] / 'notifd'), str(Path(__file__).resolve().parents[2] / 'islands/kit')]
+
+import threading  # noqa: E402
+import time  # noqa: E402
 
 import gi  # noqa: E402
 
 for _n in ('Polkit', 'PolkitAgent'):
     gi.require_version(_n, '1.0')
 from gi.repository import Gio, GLib, Polkit, PolkitAgent  # noqa: E402
+
+import fprint  # noqa: E402
 
 PATH = '/dev/pr/DeskPassword'
 XML = '''<node><interface name="org.freedesktop.PolicyKit1.AuthenticationAgent">
@@ -34,6 +39,21 @@ AUTHORITY = ('org.freedesktop.PolicyKit1', '/org/freedesktop/PolicyKit1/Authorit
 CANCELLED = 'org.freedesktop.PolicyKit1.Error.Cancelled'
 
 
+def _friendly_fp_note(text, is_error=False):
+    low = (text or '').lower()
+    if any(k in low for k in ('locked', '锁定')):
+        return text.strip()
+    if any(k in low for k in ('timeout', 'timed out', '超时')):
+        return '指纹识别超时，请输入密码'
+    if any(k in low for k in ('match', '匹配', 'fail', '失败')):
+        return '指纹不匹配，请再试一次或输入密码'
+    if any(k in low for k in ('center', '居中', 'retry', 'again', 'swipe', '重试', '再')):
+        return '未能清晰识别，请再轻触一次'
+    if any(k in low for k in ('place', 'finger', 'reader', 'sensor', '指纹')):
+        return '轻触指纹传感器，或直接输入密码'
+    return text.strip() if is_error else ''
+
+
 class Request:
     """One question from polkit, from asking to answering. The window calls submit and cancel."""
 
@@ -41,38 +61,143 @@ class Request:
         self.action, self.message, self.details, self.cookie, self.uid, self.done = action, message, details, cookie, uid, done
         self.session = self.secret = None
         self.wrong, self.note, self.view = 0, '', None
+        self.fprint_pam = (uid == os.getuid()) and fprint.pam_enabled('polkit')
+        self.fprint_active = False
+        self.awaiting_prompt = False
+        self._suppress_cancel = False
+        self._blocker = None
+        self._gen = 0
 
     def new_session(self):
         return PolkitAgent.Session.new(Polkit.UnixUser.new(self.uid), self.cookie)
 
+    def _release_blocker(self):
+        rel, self._blocker = self._blocker, None
+        if rel:
+            threading.Thread(target=rel, daemon=True).start()
+        return False
+
+    def _start_session(self, fprint_mode=False):
+        self._gen += 1
+        gen = self._gen
+        self.fprint_active = fprint_mode
+        self.awaiting_prompt = False
+        self._suppress_cancel = False
+        self.session = s = self.new_session()
+        s.connect('request', lambda _s, p, e, g=gen: self.asked(_s, p, e, g))
+        s.connect('show-error', lambda _s, t, g=gen: self.told(_s, t, True, g))
+        s.connect('show-info', lambda _s, t, g=gen: self.told(_s, t, False, g))
+        s.connect('completed', lambda _s, ok, g=gen: self.completed(_s, ok, g))
+        s.initiate()
+
+    def arm_fprint(self):
+        """When polkit-1 PAM has pam_fprintd enabled and user has enrolled fingers, start listening immediately."""
+        if not self.fprint_pam or self.done is None or self.session is not None:
+            return
+        gen = self._gen
+
+        def check():
+            has_fp = fprint.has_enrolled()
+            if not has_fp:
+                return
+
+            def begin():
+                if self.done is None or self._gen != gen or self.session is not None or self.secret is not None:
+                    return False
+                self._start_session(fprint_mode=True)
+                if self.view:
+                    self.view.fprint_state(True, '轻触指纹传感器，或直接输入密码')
+                return False
+
+            GLib.idle_add(begin)
+
+        threading.Thread(target=check, daemon=True).start()
+
     def submit(self, text):
         self.secret, self.note = text, ''
-        if self.session is not None:             # the helper has asked something more
+        if self.session is not None and self.awaiting_prompt:
             self.answer()
             return
-        self.session = s = self.new_session()
-        s.connect('request', self.asked)
-        s.connect('show-error', self.told)
-        s.connect('show-info', self.told)
-        s.connect('completed', self.completed)
-        s.initiate()
+        # If polkit-1 has pam_fprintd enabled, either we are currently waiting on pam_fprintd
+        # or starting a fresh session after a failed password: briefly claim fprintd so
+        # pam_fprintd returns PAM_AUTHINFO_UNAVAIL immediately and falls straight to pam_unix.
+        if self.fprint_pam:
+            old, self.session = self.session, None
+            self.fprint_active = False
+            self.awaiting_prompt = False
+            if old is not None:
+                self._suppress_cancel = True
+                self._gen += 1
+                old.cancel()
+            gen = self._gen
+
+            def bypass_and_start():
+                rel = None
+                for _ in range(6):
+                    if self.done is None or self._gen != gen:
+                        break
+                    rel = fprint.claim_briefly()
+                    if rel is not None:
+                        break
+                    time.sleep(0.06)
+
+                def go():
+                    if self.done is None or self._gen != gen:
+                        if rel:
+                            threading.Thread(target=rel, daemon=True).start()
+                        return False
+                    self._release_blocker()
+                    self._blocker = rel
+                    GLib.timeout_add(3000, self._release_blocker)
+                    self._start_session(fprint_mode=False)
+                    return False
+
+                GLib.idle_add(go)
+
+            threading.Thread(target=bypass_and_start, daemon=True).start()
+            return
+        self._start_session(fprint_mode=False)
 
     def answer(self):
         text, self.secret = self.secret, None
+        self.awaiting_prompt = False
         self.session.response(text)
 
-    def asked(self, _s, prompt, _echo):
+    def asked(self, _s, prompt, _echo, gen):
+        if gen != self._gen or self.done is None:
+            return
+        self._release_blocker()
+        was_fp = self.fprint_active
+        self.fprint_active = False
+        self.awaiting_prompt = True
         if self.secret is not None:
             self.answer()
-        else:
+        elif self.view:
+            if was_fp:
+                self.view.fprint_state(False, self.note or '')
             self.view.ask(prompt.strip().rstrip(':：'))
 
-    def told(self, _s, text):
-        self.note = text.strip()
+    def told(self, _s, text, is_error, gen):
+        if gen != self._gen or self.done is None:
+            return
+        raw = (text or '').strip()
+        if self.fprint_active:
+            msg = _friendly_fp_note(raw, is_error=is_error)
+            if is_error:
+                self.note = msg or raw
+            if msg and self.view:
+                self.view.fprint_state(True, msg, is_error=is_error)
+        elif raw:
+            self.note = raw
 
-    def completed(self, _s, ok):
+    def completed(self, _s, ok, gen):
+        if gen != self._gen:
+            return
+        self._release_blocker()
         self.session = self.secret = None
-        if self.done is None:
+        self.fprint_active = False
+        self.awaiting_prompt = False
+        if self.done is None or self._suppress_cancel:
             return
         if ok:
             self.finish(True)
@@ -81,12 +206,18 @@ class Request:
             self.view.failed(self.wrong, self.note)
 
     def cancel(self):
+        self._gen += 1
+        self._suppress_cancel = True
+        self.fprint_active = False
+        self.awaiting_prompt = False
         s, self.session, self.secret = self.session, None, None
         if s is not None:
             s.cancel()
+        self._release_blocker()
         self.finish(False)
 
     def finish(self, ok):
+        self._release_blocker()
         done, self.done = self.done, None
         if done:
             done(ok)

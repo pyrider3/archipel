@@ -30,6 +30,7 @@ class Card:
         self.alpha = Spring(0, omega=22, zeta=1.0)
         self.zones, self.pointer, self.t, self.last = [], None, 0.0, None
         self.checking, self.error, self.prompt, self.closing = False, '', '', False
+        self.fp_active, self.fp_note = False, ''
         Gtk.init()
         Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)
         self.build()
@@ -89,6 +90,7 @@ class Card:
     def show(self, req):
         self.req, req.view, self.busy, self.closing = req, self, True, False
         self.checking, self.error, self.prompt = False, '', ''
+        self.fp_active, self.fp_note = False, ''
         self.entry.set_text('')
         self.entry.set_sensitive(True)
         self.layout(req)
@@ -113,6 +115,7 @@ class Card:
         if self.tick is None:
             self.last = None
             self.tick = self.da.add_tick_callback(self.frame)
+        req.arm_fprint()
 
     @staticmethod
     def height_of(name):
@@ -155,14 +158,31 @@ class Card:
             if not text and not self.closing:
                 self.shake.v = 420
             return
-        self.checking, self.error = True, ''
+        self.checking, self.error, self.fp_active, self.fp_note = True, '', False, ''
         self.entry.set_text('')
         self.entry.set_sensitive(False)
         self.entry.remove_css_class('bad')
         self.req.submit(text)
 
+    def fprint_state(self, active, note='', is_error=False):
+        if self.closing:
+            return
+        self.fp_active = active
+        if is_error:
+            self.error = note
+            self.shake.v = 560
+        else:
+            if active:
+                self.fp_note = note
+                if not note or '轻触指纹' in note:
+                    self.error = ''
+            elif note:
+                self.error = note
+        self.da.queue_draw()
+
     def ask(self, prompt):                        # the check wants something more than the password
-        self.checking, self.prompt = False, prompt
+        self.checking = False
+        self.prompt = '' if prompt.lower() in ('password', '密码') else prompt
         self.ready()
 
     def failed(self, times, note):
@@ -183,7 +203,7 @@ class Card:
 
     def end(self, ok):
         """The question is settled. On success the lock springs open before the card goes."""
-        self.checking, self.closing = False, True
+        self.checking, self.closing, self.fp_active, self.fp_note = False, True, False, ''
         self.entry.set_text('')
         self.entry.remove_css_class('bad')
         self.entry.set_sensitive(False)
@@ -222,7 +242,7 @@ class Card:
     def frame(self, _w, clock):
         now = clock.get_frame_time() / 1e6
         springs = (self.zoom, self.alpha, self.shake, self.open)
-        calm = all(s.settled for s in springs) and not self.checking
+        calm = all(s.settled for s in springs) and not self.checking and not self.fp_active
         if self.last is not None and now - self.last < (.030 if calm and not gfx.changing() and not gfx.fresh() else .0145):
             return GLib.SOURCE_CONTINUE
         dt = min(.05, now - self.last) if self.last is not None else 1 / 60
@@ -276,7 +296,7 @@ class Card:
     def content(self, cr):
         txt, acc, light = THEME.text, THEME.accent, self.light()
         self.lock(cr, W / 2, 50, acc)
-        self.middle(cr, '需要管理员密码', 19, 86, (*txt, 1), True)
+        self.middle(cr, '需要管理员认证' if self.fp_active else '需要管理员密码', 19, 86, (*txt, 1), True)
         gfx.draw_layout(cr, self.message, 24, self.y_message, (*txt, .85))
         if self.command:
             ch = gfx.text_size(self.command)[1] + 16
@@ -287,7 +307,8 @@ class Card:
         if self.error:
             self.middle(cr, self.error[:40], 12, self.y_note, (*gfx.two((*RED, 1), (.80, .10, .14, 1))[:3], 1))
         else:
-            self.middle(cr, '已通过' if self.open.t else '正在验证…' if self.checking else self.prompt or '%s 的登录密码' % self.who, 12, self.y_note, (*txt, .65))
+            note = '已通过' if self.open.t else '正在验证…' if self.checking else (self.fp_note if self.fp_active and self.fp_note else self.prompt or '%s 的登录密码' % self.who)
+            self.middle(cr, note, 12, self.y_note, (*acc, .92) if (self.fp_active and not self.open.t and not self.checking) else (*txt, .65))
         self.zones = []
         bw, y = (W - 48 - 10) / 2, self.y_buttons
         for key, text, x in (('no', '取消', 24), ('yes', '允许', 24 + bw + 10)):
@@ -313,6 +334,13 @@ class Card:
         col = tuple(acc[i] + (good[i] - acc[i]) * clamp(o) for i in range(3))
         cr.save()
         cr.translate(x, y)
+        if self.fp_active and not self.checking and not self.open.t:
+            wave = (self.t * 0.65) % 1.0
+            cr.new_path()
+            cr.arc(0, 0, 25 + 11 * wave, 0, math.tau)
+            cairo.Context.set_source_rgba(cr, *col, (1 - wave) * .35)
+            cr.set_line_width(2.0)
+            cairo.Context.stroke(cr)
         cr.scale(k, k)
         cr.new_path()
         cr.arc(0, 0, 25, 0, math.tau)

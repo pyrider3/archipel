@@ -70,6 +70,35 @@ if ls.get('show_date') is False:
     text = re.sub(r'label\s*\{[^}]*星期\$1[^}]*\}', '', text, count=1)
 if ls.get('show_layout') is False:
     text = re.sub(r'label\s*\{[^}]*\$LAYOUT[^}]*\}', '', text, count=1)
+fp_on = bool(ls.get('fingerprint', True))
+if fp_on:
+    text += """
+auth {
+    fingerprint:enabled = true
+    fingerprint:ready_message = 轻触指纹即可解锁
+    fingerprint:present_message = 正在识别指纹…
+    fingerprint:retry_delay = 250
+}
+label {
+    monitor =
+    text = $FPRINTPROMPT
+    font_family = Noto Sans CJK SC Medium
+    font_size = 13
+    color = rgba(255, 255, 255, 0.72)
+    shadow_passes = 2
+    shadow_size = 4
+    shadow_color = rgba(0, 0, 0, 0.35)
+    position = 0, 92
+    halign = center
+    valign = bottom
+}
+"""
+else:
+    text += """
+auth {
+    fingerprint:enabled = false
+}
+"""
 greeting = str(ls.get('greeting') or '').replace('\n', '').strip()
 if greeting:
     text += f"""

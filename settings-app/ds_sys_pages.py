@@ -177,7 +177,7 @@ def page_wifi(app):
             if not (app.entry.get_visible() and app.entry_row is st.get('pw_row')):    # don't rebuild under the user's typing
                 build(lst)
             vpns.rows = [Switch(c['name'], 'VPN', lambda c=c: c['active'], lambda v, c=c: S.vpn_set(c['name'], v)) for c in conns] or \
-                [Info('没有配置 VPN。可以在「更多」里打开网络高级设置添加。', 44)]
+                [Info('没有配置 VPN。可以在「系统与维护 → 关于与更多」里打开网络高级设置添加。', 44)]
         ui_do(app, apply)
 
     def rescan():
