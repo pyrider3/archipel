@@ -59,6 +59,7 @@ class Facts:
         """changed(what): 'volume', 'brightness', 'music', 'events'."""
         self.changed, self.worker = changed, Worker()
         self.volume, self.muted, self.heard = 0.0, False, False
+        self._vol_hold, self._vol_sync = 0.0, 0
         self.light = None
         self.music, self.players, self.watching, self.player = {}, Bus(), False, None
         self.events, self.apps, self.usage = [], [], None
@@ -95,6 +96,8 @@ class Facts:
         GLib.idle_add(self.got_volume, *now, quiet)
 
     def got_volume(self, volume, muted, quiet):
+        if self.heard and time.monotonic() < self._vol_hold:
+            return False
         if (volume, muted) != (self.volume, self.muted) or not self.heard:
             self.volume, self.muted = volume, muted
             if self.heard and not quiet:
@@ -102,17 +105,34 @@ class Facts:
             self.heard = True
         return False
 
+    def _schedule_vol_sync(self):
+        if self._vol_sync:
+            GLib.source_remove(self._vol_sync)
+
+        def check():
+            self._vol_sync = 0
+            threading.Thread(target=self.ask_volume, args=(True,), daemon=True).start()
+            return False
+
+        self._vol_sync = GLib.timeout_add(500, check)
+
     def set_volume(self, value):
+        was_muted = self.muted
         self.volume, self.muted = max(0.0, min(1.0, value)), False
-        self.worker.do('volume', self.tell_volume, self.volume)
+        self._vol_hold = time.monotonic() + .45
+        self._schedule_vol_sync()
+        self.worker.do('volume', self.tell_volume, self.volume, was_muted)
 
     @staticmethod
-    def tell_volume(value):
-        subprocess.run(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', '0'], timeout=2)
+    def tell_volume(value, unmute=False):
+        if unmute:
+            subprocess.run(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', '0'], timeout=2)
         subprocess.run(['wpctl', 'set-volume', '@DEFAULT_AUDIO_SINK@', '%.3f' % value], timeout=2)
 
     def mute(self):
         self.muted = not self.muted
+        self._vol_hold = time.monotonic() + .45
+        self._schedule_vol_sync()
         self.worker.do('mute', lambda on: subprocess.run(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', on], timeout=2), '1' if self.muted else '0')
 
     def brightness(self):

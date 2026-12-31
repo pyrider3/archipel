@@ -511,14 +511,16 @@ def cell(level, color, charging):
 # ------------------------------------------------------------------ motion
 class Sp:
     """A spring: x runs to t with stiffness k and friction c."""
-    __slots__ = ('x', 'v', 't', 'k', 'c')
+    __slots__ = ('x', 'v', 't', 'k', 'c', 'near')
 
-    def __init__(self, x, k, c):
+    def __init__(self, x, k, c, near=.02):
         self.x = self.t = float(x)
-        self.v, self.k, self.c = 0.0, k, c
+        self.v, self.k, self.c, self.near = 0.0, k, c, near
 
-    def step(self, dt, near=.02):
+    def step(self, dt, near=None):
         """True while it moves."""
+        if near is None:
+            near = self.near
         if self.x == self.t and not self.v:
             return False
         h = dt / 4

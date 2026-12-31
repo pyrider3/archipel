@@ -146,6 +146,8 @@ class Sticky(Wordy):
             for _t, _k, call in due:
                 call()
         lively = self.lively()
+        for m in self.movers:
+            busy = m.step(dt) or busy
         self.live(now, dt)
         at = None if self.pointer is None else self.pointer - self.x - self.origin()
         k = 1 - math.exp(-dt * 16)
@@ -162,8 +164,6 @@ class Sticky(Wordy):
                 b.turned = None
             if b.step(dt):
                 busy, lively = busy or not b.calm, True
-        for m in self.movers:
-            busy = m.step(dt) or busy
         for b in self.gone:
             b.step(dt)
         self.gone = [b for b in self.gone if not b.lost]
@@ -906,8 +906,11 @@ class Signs(Sticky, Status):
 
     def scroll(self, steps, axis, starts):
         if self.over == 'brightness' and self.light is not None:
-            value = clamp(self.light - .04 * steps, .05)
-            threading.Thread(target=set_light, args=(self.lamp.name, max(1, round(self.top * value))), daemon=True).start()
+            value = clamp(self.light - .03 * steps, .01, 1.0)
+            self.light = value
+            set_light(self.lamp.name, max(1, round(self.top * value)))
+            self.bulb.base = .8 + .35 * value ** .6
+            self.move_on()
         elif self.over == 'volume':
             self.news.set_volume(self.news.volume - .02 * steps)
             self.heard('volume')
@@ -921,12 +924,52 @@ class Signs(Sticky, Status):
         return (tip[row] if len(tip) > row else '') + ('\n滚轮调节 · 点击打开面板' + (' · 中键静音' if row == 2 else '') if row > 1 else '\n点击打开面板')
 
 
+class _LightDriver:
+    """Persistent system-bus backlight writer: latest raw level wins, zero subprocess forks."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._want = None
+        self._started = False
+        self._bus = None
+
+    def set(self, name, raw):
+        with self._lock:
+            self._want = (name, int(raw))
+            if not self._started:
+                self._started = True
+                threading.Thread(target=self._run, daemon=True).start()
+            self._wake.set()
+
+    def _run(self):
+        while True:
+            self._wake.wait()
+            while True:
+                with self._lock:
+                    item, self._want = self._want, None
+                    if item is None:
+                        self._wake.clear()
+                        break
+                name, raw = item
+                try:
+                    if self._bus is None:
+                        self._bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+                    self._bus.call_sync(
+                        'org.freedesktop.login1', '/org/freedesktop/login1/session/auto',
+                        'org.freedesktop.login1.Session', 'SetBrightness',
+                        GLib.Variant('(ssu)', ('backlight', name, raw)),
+                        None, Gio.DBusCallFlags.NONE, 1000, None,
+                    )
+                except GLib.Error:
+                    self._bus = None
+
+
+_LIGHT = _LightDriver()
+
+
 def set_light(name, raw):
-    try:
-        subprocess.run(['busctl', 'call', 'org.freedesktop.login1', '/org/freedesktop/login1/session/auto', 'org.freedesktop.login1.Session',
-                        'SetBrightness', 'ssu', 'backlight', name, str(raw)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    _LIGHT.set(name, raw)
 
 
 class Plain(Sticky):

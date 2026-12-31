@@ -662,9 +662,16 @@ class Bar(Gtk.Widget):
         self.scroll_sum, self.scroll_done = [0.0, 0.0], False
 
     def scrolled(self, controller, dx, dy):
-        """Whole steps for the component below the pointer; `starts` is true once per wheel notch or touchpad swipe."""
+        """Whole steps for the component below the pointer; continuous deltas when the component supports smooth_scroll."""
         smooth = controller.get_unit() == Gdk.ScrollUnit.SURFACE
         need = 30.0 if smooth else 1.0
+        own = self.settings.table('component', self.under.name).get('do_wheel') if self.under is not None else self.settings.bar['wheel']
+        if self.under is not None and not (isinstance(own, str) and own) and hasattr(self.under, 'smooth_scroll'):
+            axis = 'horizontal' if abs(dx) > abs(dy) else 'vertical'
+            delta = (dx if axis == 'horizontal' else dy) / need
+            if delta and self.guard(self.under, self.under.smooth_scroll, delta, axis):
+                self.scroll_reset()
+                return True
         if not smooth:
             self.scroll_done = False
         self.scroll_sum[0] += dx
@@ -675,7 +682,6 @@ class Bar(Gtk.Widget):
             self.scroll_sum[i] -= steps * need
             self.scroll_sum[1 - i] = 0.0
             starts, self.scroll_done = not self.scroll_done, True
-            own = self.settings.table('component', self.under.name).get('do_wheel') if self.under is not None else self.settings.bar['wheel']
             if isinstance(own, str) and own:
                 self.wheel(own, steps, starts)
             elif self.under is not None:

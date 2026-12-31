@@ -660,7 +660,7 @@ class State(Solid, Signs):
     """Bluetooth, Wi-Fi, the volume and the brightness. What is being changed gets a bar beside it for a while."""
     canvas = 'capsule_canvas.py'
     says = ('volume', 'brightness')
-    LONG = 96.0
+    LONG = 102.0
 
     def prepare(self):
         self.blue_ = self.sign('blue', 11)
@@ -669,12 +669,13 @@ class State(Solid, Signs):
         self.waves = [self.sign(n, 77) for n in ('wave1', 'wave2', 'cross')]
         self.sun = self.sign('sun', 110)
         for b in self.waves:
-            b.fade = Sp(0, 200, 28)
+            b.fade = Sp(0, 200, 28, .004)
         self.net, self.known, self.light = None, None, None
+        self.light_hold, self.light_drive, self._light_sent_at, self._light_sent_raw = 0.0, False, 0.0, None
         self.lamp, self.top = next(((d, None) for d in self.lamps_()), (None, None))
         self.top = self.raw('max_brightness') or 1
-        self.shown = dict(volume=Sp(0, 210, 24), brightness=Sp(0, 210, 24))
-        self.value = dict(volume=Sp(0, 420, 40), brightness=Sp(0, 420, 40))
+        self.shown = dict(volume=Sp(0, 240, 28, .001), brightness=Sp(0, 240, 28, .001))
+        self.value = dict(volume=Sp(0, 220, 29, .0005), brightness=Sp(0, 220, 29, .0005))
         self.movers += [*self.shown.values(), *self.value.values()]
         self.until, self.ready = dict(volume=0.0, brightness=0.0), time.monotonic() + 3
         self.percent = F.word(self, 13, 700, self.ink) if self.on('number', False) else None
@@ -690,18 +691,18 @@ class State(Solid, Signs):
         from pathlib import Path
         return [d for d in sorted(Path('/sys/class/backlight').glob('*'), key=lambda d: d.name != 'intel_backlight') if (d / 'max_brightness').exists()]
 
-    def present(self, what):
+    def present(self, what, force=False):
         """Its bar comes out, and goes when nothing has happened for a while."""
         now = time.monotonic()
-        if now < self.ready or what not in self.shows or not self.on('bars'):
+        if (not force and now < self.ready) or what not in self.shows or not self.on('bars'):
             return
-        self.until[what] = now + 1.5
+        self.until[what] = now + 1.8
         if not self.shown[what].t:
             self.shown[what].t = 1.0
             for other in self.shown:
                 if other != what and self.shown[other].t:
                     self.shown[other].t = 0.0
-            self.later(1550, lambda: self.put_away(what))
+            self.later(1850, lambda: self.put_away(what))
         self.move_on()
 
     def put_away(self, what):
@@ -712,12 +713,19 @@ class State(Solid, Signs):
             self.shown[what].t = 0.0
             self.move_on()
 
+    def heard(self, what):
+        if what == 'brightness':
+            self.light_drive, self.light_hold = False, 0.0
+        super().heard(what)
+
     def look_at_light(self):
+        if self.light_drive or time.monotonic() < self.light_hold:
+            return False
         v = self.raw('brightness')
         now = None if v is None else v / self.top
         if now == self.light:
             return False
-        first, self.light = self.light is None, now
+        first, self.light, self._light_sent_raw = self.light is None, now, v
         self.value['brightness'].t = now or 0.0
         if first:
             self.value['brightness'].snap(now or 0.0)
@@ -725,7 +733,27 @@ class State(Solid, Signs):
                 self.sun.s.snap(0)
         else:
             self.present('brightness')
+            self.move_on()
         return True
+
+    def _drive_light(self, now):
+        """Ramp physical backlight in lockstep with the value spring over persistent D-Bus (~60Hz)."""
+        if not self.light_drive or self.lamp is None:
+            return
+        sp = self.value['brightness']
+        settled = sp.x == sp.t and not sp.v
+        if not settled and now - self._light_sent_at < .016:
+            return
+        frac = clamp(sp.t if settled else sp.x, .01, 1.0)
+        raw = max(1, min(self.top, round(self.top * frac)))
+        if raw != self._light_sent_raw:
+            from components.stickers import set_light
+            set_light(self.lamp.name, raw)
+            self._light_sent_raw = raw
+            self._light_sent_at = now
+        if settled:
+            self.light_drive = False
+            self.light_hold = max(self.light_hold, now + .25)
 
     def renew(self):
         self.look_at_light()
@@ -746,6 +774,7 @@ class State(Solid, Signs):
         else:
             self.speaker.q.v += 1.4
             self.present('volume')
+            self.move_on()
 
     def live(self, now, dt):
         """Everything stands where the bars leave room."""
@@ -759,12 +788,14 @@ class State(Solid, Signs):
             if what == 'volume' and self.percent:
                 x = self.percent.place(x + 14) - 11
             if what in self.shown:
-                self.starts[what], more = x + 15, clamp(self.shown[what].x, 0, 1.1) * self.LONG
-                if more > 30:
-                    self.spots.append((what + ' bar', x + 13, x + 11 + more - 6))
+                self.starts[what], more = x + 18, clamp(self.shown[what].x, 0, 1.1) * self.LONG
+                if more > 4:
+                    self.spots.append((what + ' bar', x + 12, x + 11 + more))
                 x += more
             x += 33
         self.wide.snap(max(0.0, x - 22))
+        if now:
+            self._drive_light(now)
 
     def place(self):
         self.live(0, 0)
@@ -773,14 +804,20 @@ class State(Solid, Signs):
         for what, l in self.starts.items():
             k = clamp(self.shown[what].x, 0, 1.1)
             if k > .06:
-                w = k * self.LONG - 14
+                w = k * self.LONG - 18
                 if w > 6:
                     alpha = clamp(k * 1.5 - .4)
-                    for width, color in ((w, rgba(self.ink, round(.15 * alpha, 2))), (max(9.0, w * clamp(self.value[what].x)), rgba(self.blue, round(alpha, 2)))):
-                        area = (round(l, 1), MID - 4.5, round(width, 1), 9)
-                        snap.push_rounded_clip(rounded(*area, 4.5))
-                        snap.append_color(color, rect(*area))
+                    track = (l, MID - 4.5, w, 9.0)
+                    snap.push_rounded_clip(rounded(*track, 4.5))
+                    snap.append_color(rgba(self.ink, .15 * alpha), rect(*track))
+                    v = clamp(self.value[what].x)
+                    if v > .001:
+                        fw = min(w, 9.0 * clamp(v / .02) + max(0.0, w - 9.0) * v)
+                        fill = (l, MID - 4.5, fw, 9.0)
+                        snap.push_rounded_clip(rounded(*fill, min(4.5, fw / 2)))
+                        snap.append_color(rgba(self.blue, alpha), rect(*fill))
                         snap.pop()
+                    snap.pop()
 
     def tick(self, now):
         due = now >= self.next_check
@@ -804,9 +841,11 @@ class State(Solid, Signs):
     def click(self, button, x, y):
         part = self.part(x) or 'wifi'
         if part.endswith(' bar'):
-            l, r = next((s[1], s[2]) for s in self.spots if s[0] == part)
+            what = part[:-4]
+            l = self.starts.get(what, 0.0)
+            w = max(1.0, clamp(self.shown[what].x, 0, 1.1) * self.LONG - 18)
             if button == 1:
-                self.set_to(part[:-4], clamp((x * self.w - l) / max(1, r - l)))
+                self.set_to(what, clamp((x * self.w - l) / w))
             return
         if button == 1:
             self.last_cell = part
@@ -819,18 +858,30 @@ class State(Solid, Signs):
 
     def set_to(self, what, value):
         if what == 'volume':
-            self.news.set_volume(value)
+            self.news.set_volume(clamp(value))
+            self.present('volume', force=True)
             self.heard('volume')
         elif self.light is not None:
-            from components.stickers import set_light, threading
-            threading.Thread(target=set_light, args=(self.lamp.name, max(1, round(self.top * max(.05, value)))), daemon=True).start()
+            v = clamp(value, .01, 1.0)
+            self.light = v
+            self.light_hold = time.monotonic() + .65
+            self.light_drive = True
+            self.value['brightness'].t = v
+            self.present('brightness', force=True)
+            self.move_on()
 
-    def scroll(self, steps, axis, starts):
+    def smooth_scroll(self, delta, axis):
         part = (self.over or '').replace(' bar', '')
         if part == 'brightness' and self.light is not None:
-            self.set_to('brightness', clamp(self.light - .04 * steps))
-        elif part == 'volume':
-            self.set_to('volume', clamp(self.news.volume - .02 * steps))
+            self.set_to('brightness', clamp(self.light - .03 * delta, .01, 1.0))
+            return True
+        if part == 'volume':
+            self.set_to('volume', clamp(self.news.volume - .02 * delta))
+            return True
+        return False
+
+    def scroll(self, steps, axis, starts):
+        self.smooth_scroll(steps, axis)
 
     def tooltip(self):
         self.over, was = (self.over or 'wifi').replace(' bar', ''), self.over
