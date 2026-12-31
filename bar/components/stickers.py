@@ -51,6 +51,7 @@ class Sticky(Wordy):
         self.wide, self.pointer, self.fresh = Spring(0, 17, .86), None, True
         self.steps = [0, 0]                                # pictures at the pace of the screen, and at the calm one (archipel status)
         self.calm, self.slot, self.movers = False, 0, []   # movers: other things with a step(dt) that says whether they move
+        self._calm_id, self._calm_last, self._calm_paused = 0, None, False
         super().__init__(name, bar)
         self.wide.snap(self.wide.t)
         self.fresh = False
@@ -119,7 +120,30 @@ class Sticky(Wordy):
     def live(self, now, dt):
         """What it does by itself, before each picture."""
 
+    def queue_paint(self):
+        if getattr(self, 'isolated', False):
+            self.bar.queue_patch(self)
+        else:
+            self.bar.queue_draw()
+
+    def _stop_calm(self):
+        if self._calm_id:
+            GLib.source_remove(self._calm_id)
+            self._calm_id = 0
+        self._calm_paused = False
+
+    def _start_calm(self, delay_ms=None):
+        self._stop_calm()
+        ms = delay_ms if delay_ms is not None else max(16, int(round(1000 / self.pace)))
+        self._calm_last = time.monotonic()
+        self._calm_id = GLib.timeout_add(ms, self._calm_tick)
+
+    def resume_calm(self):
+        if self._calm_paused and self._calm_id:
+            self._start_calm()
+
     def move_on(self):
+        self._stop_calm()
         self.calm = False                                  # something new: at once, and as smooth as the screen can
         super().move_on()
 
@@ -130,6 +154,48 @@ class Sticky(Wordy):
         if x != self.pointer:
             self.pointer = x
             self.move_on()
+
+    def _calm_tick(self):
+        if self.tick_id:
+            self._calm_id = 0
+            return False
+        if self.bar.is_obscured():
+            if not self._calm_paused:
+                self._calm_paused = True
+                self._calm_id = GLib.timeout_add(350, self._calm_tick)
+                return False
+            return True
+        if self._calm_paused:
+            self._calm_paused = False
+            self._calm_last = None
+            self._calm_id = GLib.timeout_add(max(16, int(round(1000 / self.pace))), self._calm_tick)
+            return False
+        now = time.monotonic()
+        dt = min(.05, now - self._calm_last) if self._calm_last is not None else 1 / self.pace
+        self._calm_last = self.seen = now
+        busy = bool(self.tasks or self.gone)
+        lively = self.lively()
+        for m in self.movers:
+            busy = m.step(dt) or busy
+        self.live(now, dt)
+        for b in self.bodies:
+            if b.turned is not None and now - b.turned > .22:
+                b.turned = None
+            if b.step(dt):
+                busy, lively = busy or not b.calm, True
+        self.wide.step(dt)
+        busy = busy or not self.wide.settled
+        self.kept = None
+        if busy:
+            self._calm_id = 0
+            self.move_on()
+            return False
+        self.steps[1] += 1
+        self.queue_paint()
+        if lively:
+            return True
+        self._calm_id = 0
+        return False
 
     def step(self, _widget, clock):
         t = clock.get_frame_time() / 1e6
@@ -171,10 +237,13 @@ class Sticky(Wordy):
         busy = busy or bool(self.gone) or not self.wide.settled
         self.kept, self.calm = None, not busy
         self.steps[self.calm] += 1
-        self.bar.queue_draw()
-        if busy or lively:
+        if busy:
+            self.bar.queue_draw()
             return True
         self.tick_id = 0
+        self.queue_paint()
+        if lively:
+            self._start_calm()
         return False
 
     # --- drawing: from its own origin, so that a place of its own is no reason to draw it anew
@@ -215,6 +284,7 @@ class Sticky(Wordy):
         return (at + hit[1], at + hit[2]) if hit else (self.x, self.x + self.w)
 
     def stop(self):
+        self._stop_calm()
         super().stop()
         for t in self.timers:
             GLib.source_remove(t)
@@ -374,7 +444,7 @@ class Leaf(Sticky, Agenda):
 
 class Song(Sticky, Media):
     """A record that turns, the song in the colour of its cover with letters that hop to the music, and the spectrum."""
-    canvas = 'media_canvas.py'                             # the media island steers the players through it
+    canvas = None
     says = ('song',)
     pace = 30                                              # matches cava's 30 fps and Grok's pace to halve bar CPU
     BARS = (PINK, ORANGE, YELLOW, MINT, SKY, VIOLET, PINK, ORANGE)
@@ -508,6 +578,12 @@ class Song(Sticky, Media):
 
     def lamps(self):
         return ((self.wide.x / 2, self.color, 180, .55 + .4 * self.level[1] if self.playing else .3),) if self.name_.text else ()
+
+    def click(self, button, x, y):
+        if button == 1:
+            self.command('toggle')
+        elif button in (2, 3):
+            self.news.media_action('Next' if button == 2 else 'PlayPause')
 
     def tooltip(self):
         s = self.news.song
@@ -790,8 +866,8 @@ class Rung(Sticky, Bell):
 
 class Signs(Sticky, Status):
     """Bluetooth, Wi-Fi, the volume and the brightness."""
-    canvas = 'capsule_canvas.py'                           # the status island reads what it finds out
-    says = ('volume',)
+    canvas = None
+    says = ('volume', 'net')
 
     def prepare(self):
         self.blue = self.add(Body(sign('blue', 21, DIM), 11))
@@ -826,7 +902,26 @@ class Signs(Sticky, Status):
             return True
         return False
 
+    def _sync_net(self):
+        bars, bt_on = self.news.net()
+        bt_conn = bool(bt_on and self.news.bt_names)
+        net = (bars, bt_on, bt_conn)
+        if net == self.net:
+            return False
+        first, self.net = self.net is None, net
+        self.blue.pic = sign('blue', 21, SKY if bt_conn else WHITE if bt_on else DIM)
+        if bars is None:
+            self.wifi.pic = sign('slash', 25, WHITE, tuple((n, DIM) for n in ('arc0', 'arc1', 'arc2')))
+        else:
+            on = tuple(n for i, n in enumerate(('arc0', 'arc1', 'arc2')) if i < max(1, bars))
+            self.wifi.pic = sign(on, 25, MINT if bars else DIM, tuple((n, '#2c6a72') for n in ('arc0', 'arc1', 'arc2') if n not in on))
+        if not first:
+            self.wifi.kick(90)
+        return True
+
     def renew(self):
+        if self._sync_net():
+            self.move_on()
         v, muted = round(self.news.volume * 100), self.news.muted
         if (v, muted) == self.known:
             return
@@ -872,20 +967,8 @@ class Signs(Sticky, Status):
         super().tick(now)
         if self.look_at_light():
             self.move_on()
-        if due:
-            net = self.news.net()
-            if net != self.net:
-                first, self.net = self.net is None, net
-                bars, blue = net
-                self.blue.pic = sign('blue', 21, SKY if blue else DIM)
-                if bars is None:
-                    self.wifi.pic = sign('slash', 25, WHITE, tuple((n, DIM) for n in ('arc0', 'arc1', 'arc2')))
-                else:
-                    on = tuple(n for i, n in enumerate(('arc0', 'arc1', 'arc2')) if i < max(1, bars))
-                    self.wifi.pic = sign(on, 25, MINT if bars else DIM, tuple((n, '#2c6a72') for n in ('arc0', 'arc1', 'arc2') if n not in on))
-                if not first:
-                    self.wifi.kick(90)
-                self.move_on()
+        if due and self._sync_net():
+            self.move_on()
 
     def number(self, v=None):
         return CanvasComponent.number(v)
@@ -901,6 +984,9 @@ class Signs(Sticky, Status):
         elif button == 2 and part == 'volume':
             self.news.mute()
             self.heard('volume')
+        elif button == 3 and part == 'bluetooth':
+            on = bool(self.news.bt_on)
+            spawn(['sh', '-c', 'rfkill unblock bluetooth; bluetoothctl power "$1"', 'sh', 'off' if on else 'on'])
         elif button in (2, 3):
             super(Status, self).click(button, x, y)
 
@@ -919,57 +1005,33 @@ class Signs(Sticky, Status):
         return ((43, MINT, 60, .5), (92, VIOLET, 60, .5))
 
     def tooltip(self):
-        tip = str(read_json(vol(self.path / self.status_file)).get('tooltip') or '').split('\n')
-        row = {'bluetooth': 0, 'wifi': 1, 'volume': 2, 'brightness': 3}.get(self.over, 1)
-        return (tip[row] if len(tip) > row else '') + ('\n滚轮调节 · 点击打开面板' + (' · 中键静音' if row == 2 else '') if row > 1 else '\n点击打开面板')
-
-
-class _LightDriver:
-    """Persistent system-bus backlight writer: latest raw level wins, zero subprocess forks."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._wake = threading.Event()
-        self._want = None
-        self._started = False
-        self._bus = None
-
-    def set(self, name, raw):
-        with self._lock:
-            self._want = (name, int(raw))
-            if not self._started:
-                self._started = True
-                threading.Thread(target=self._run, daemon=True).start()
-            self._wake.set()
-
-    def _run(self):
-        while True:
-            self._wake.wait()
-            while True:
-                with self._lock:
-                    item, self._want = self._want, None
-                    if item is None:
-                        self._wake.clear()
-                        break
-                name, raw = item
-                try:
-                    if self._bus is None:
-                        self._bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-                    self._bus.call_sync(
-                        'org.freedesktop.login1', '/org/freedesktop/login1/session/auto',
-                        'org.freedesktop.login1.Session', 'SetBrightness',
-                        GLib.Variant('(ssu)', ('backlight', name, raw)),
-                        None, Gio.DBusCallFlags.NONE, 1000, None,
-                    )
-                except GLib.Error:
-                    self._bus = None
-
-
-_LIGHT = _LightDriver()
+        if self.over == 'brightness' and self.light is not None:
+            return '亮度 %d%%\n滚轮/拖动调节 · 点击打开面板' % round(self.light * 100)
+        if self.over == 'volume':
+            v = '音量：已静音' if self.news.muted else ('音量 %d%%' % round(self.news.volume * 100))
+            return v + '\n滚轮/拖动调节 · 点击打开面板 · 中键静音'
+        if self.over == 'bluetooth':
+            names = self.news.bt_names
+            if self.news.bt_on and names:
+                head = '蓝牙：已连接 ' + '、'.join(names)
+            elif self.news.bt_on:
+                head = '蓝牙：已开启'
+            else:
+                head = '蓝牙：未开启'
+            return head + '\n点击打开面板 · 右键开关'
+        if not self.news.wifi_on:
+            head = 'Wi‑Fi：已关闭'
+        elif self.news.wifi_ssid:
+            s = self.news.wifi_strength
+            head = 'Wi‑Fi：%s%s' % (self.news.wifi_ssid, ' · %d%%' % s if isinstance(s, (int, float)) else '')
+        else:
+            head = 'Wi‑Fi：未连接'
+        return head + '\n点击打开面板'
 
 
 def set_light(name, raw):
-    _LIGHT.set(name, raw)
+    import light as LIGHT
+    LIGHT.set_light(name, raw)
 
 
 class Plain(Sticky):

@@ -17,6 +17,7 @@ from gi.repository import GLib, Gtk  # noqa: E402
 from gi.repository import Gtk4LayerShell as LS  # noqa: E402
 
 import gfx  # noqa: E402
+import model  # noqa: E402
 from live import through  # noqa: E402
 from gfx import THEME, Spring, clamp, mix, rrect  # noqa: E402
 from model import CRITICAL  # noqa: E402
@@ -509,7 +510,7 @@ class Stack:
         cr.scale(s, s)
         cr.translate(-cx, -cy)
 
-    def _render_card(self, c, hov, xhot):
+    def _render_card(self, c, hov, xhot, mhot=False, phov=None, muted=False):
         """Draw a card (shadow included) into its own 2x surface; animation then only paints this bitmap."""
         th = THEME
         it, n = c.item, c.n
@@ -536,7 +537,36 @@ class Stack:
         cr.set_line_width(1)
         cr.stroke()
         gfx.draw_layout(cr, it.l_app, x0 + 18, y0 + 14, (*words, .55))
+        if muted:
+            aw = gfx.text_size(it.l_app)[0]
+            mlay = gfx.text_layout('已静音', 10, True)
+            mw, mh = gfx.text_size(mlay)
+            mx = x0 + 18 + aw + 7
+            if mx + mw + 10 < x0 + w - 70:
+                rrect(cr, mx, y0 + 13, mw + 10, 16, 8)
+                cr.set_source_rgba(*th.accent, .22)
+                cr.fill()
+                gfx.draw_layout(cr, mlay, mx + 5, y0 + 13 + (16 - mh) / 2, (*th.accent, .95))
         if hov:
+            # Per-app mute toggle button beside close button
+            if n.app or n.desktop:
+                mbx, mby = x0 + w - 60, y0 + 8
+                cr.arc(mbx + 12, mby + 12, 12, 0, 6.2832)
+                if muted:
+                    cr.set_source_rgba(*th.accent, .35 if mhot else .22)
+                else:
+                    cr.set_source_rgba(*words, .22 if mhot else .10)
+                cr.fill()
+                cr.save()
+                cr.translate(mbx + 12, mby + 12)
+                cr.set_source_rgba(*(th.accent if muted else words), .95 if muted else .85)
+                cr.set_line_width(1.4)
+                cr.set_line_cap(cairo.LINE_CAP_ROUND)
+                cr.move_to(-4, 2.6); cr.curve_to(-3, 2, -2.6, 0, -2.6, -1.6)
+                cr.curve_to(-2.6, -4.4, 2.6, -4.4, 2.6, -1.6); cr.curve_to(2.6, 0, 3, 2, 4, 2.6)
+                cr.close_path(); cr.stroke()
+                cr.move_to(-4.8, -4.6); cr.line_to(4.8, 4.6); cr.stroke()
+                cr.restore()
             bx, by = x0 + w - 32, y0 + 8
             cr.arc(bx + 12, by + 12, 12, 0, 6.2832)
             cr.set_source_rgba(*words, .22 if xhot else .1)
@@ -554,6 +584,14 @@ class Stack:
         gfx.draw_layout(cr, it.l_sum, x0 + 18, y0 + it.sum_y, (*words, 1))
         if it.l_body is not None:
             gfx.draw_layout(cr, it.l_body, x0 + 18, y0 + it.body_y, (*words, .72))
+        if it.pills:
+            for p in it.pills:
+                px, py = x0 + p['x'], y0 + p['y']
+                hot_p = phov == p['key']
+                rrect(cr, px, py, p['w'], p['h'], p['h'] / 2)
+                cr.set_source_rgba(*th.accent, .34 if hot_p else .20)
+                cr.fill()
+                gfx.draw_layout(cr, p['lay'], px + 14, py + (p['h'] - gfx.text_size(p['lay'])[1]) / 2, (*th.accent, 1))
         return surf
 
     def _draw_card(self, cr, c):
@@ -567,10 +605,14 @@ class Stack:
         swipe_fade = 1 - clamp(abs(c.dx.x) / 330)
         hov = self._card_at(self.pointer) is c
         xhot = hov and self._on_close(c, self.pointer)
+        mhot = hov and self._on_mute(c, self.pointer)
+        pp = self._pill_at(c, self.pointer) if hov else None
+        phov = pp['key'] if pp else None
+        muted = model.is_app_muted(n.app, n.desktop)
         glass = gfx.joined()
-        key = (hov, xhot, gfx.ago(n.ts), th.bg, self._words(), bool(glass), gfx.is_glass(), n.id, n.summary)
+        key = (hov, xhot, mhot, phov, muted, gfx.ago(n.ts), th.bg, self._words(), bool(glass), gfx.is_glass(), n.id, n.summary, len(it.pills))
         if c.cache is None or c.cache_key != key:
-            c.cache, c.cache_key = self._render_card(c, hov, xhot), key
+            c.cache, c.cache_key = self._render_card(c, hov, xhot, mhot, phov, muted), key
         cr.save()
         if not c.plain:
             self._emerge(cr, x0 + w / 2, y0 + h / 2, c.a.x, c.a.v)
@@ -595,6 +637,21 @@ class Stack:
             return False
         bx, by = PADX + c.dx.x + CARD_W - 32, c.y.x + 8
         return bx - 4 <= p[0] <= bx + 28 and by - 4 <= p[1] <= by + 28
+
+    def _on_mute(self, c, p):
+        if p is None or not (c.n.app or c.n.desktop):
+            return False
+        bx, by = PADX + c.dx.x + CARD_W - 60, c.y.x + 8
+        return bx - 2 <= p[0] <= bx + 26 and by - 4 <= p[1] <= by + 28
+
+    def _pill_at(self, c, pt):
+        if pt is None:
+            return None
+        for p in c.item.pills:
+            x, y = PADX + c.dx.x + p['x'], c.y.x + p['y']
+            if x <= pt[0] <= x + p['w'] and y <= pt[1] <= y + p['h']:
+                return p
+        return None
 
     def _hit_chip(self):
         p = self.pointer
@@ -657,7 +714,15 @@ class Stack:
                 self.mgr.toggle_dnd()
                 self._start_frames()
             elif c is not None:
-                if self._on_close(c, press):
+                pill = self._pill_at(c, press)
+                if pill is not None:
+                    self.mgr.invoke_action(c.n.id, pill['key'])
+                    self._dismiss(c)
+                elif self._on_mute(c, press):
+                    self.mgr.toggle_mute_app(c.n.app or c.n.desktop)
+                    c.cache = None
+                    self._start_frames()
+                elif self._on_close(c, press):
                     self._dismiss(c)
                 elif c.item.default_action:
                     self.mgr.invoke_action(c.n.id, 'default')

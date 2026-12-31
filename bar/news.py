@@ -19,7 +19,8 @@ for _p in ('islands/frame', 'islands/cyber-ruler'):
         sys.path.append(str(HERE.parent / _p))
 import facts  # noqa: E402
 import desk  # noqa: E402
-from live import Bus, input_method, niri, on_change, vol  # noqa: E402
+import privacy  # noqa: E402
+from live import Bus, bluetooth, input_method, niri, on_change, vol, wifi  # noqa: E402
 
 MPRIS, PLAYER = 'org.mpris.MediaPlayer2', 'org.mpris.MediaPlayer2.Player'
 NAMELESS = 'window'                          # a window whose program does not say what it is
@@ -64,6 +65,10 @@ class News(facts.Facts):
         self.ime = '英'
         self.unread, self.dnd = 0, False
         self.sent = {}
+        self.privacy = dict(mic=[], cam=[], screen=[])
+        self.wifi_on, self.wifi_strength, self.wifi_ssid = True, None, ''
+        self.bt_on, self.bt_names = False, []
+        self._net_asked, self._net_busy, self._net_again, self._net_bus = 0, False, False, None
         super().__init__(self.tell)
         self.notices_file = STATE / 'notifd/state.json'
         on_change(self.notices_file, self.look_at_notices, 3000)
@@ -72,17 +77,36 @@ class News(facts.Facts):
         on_change(self.weather_file, lambda: self.tell('weather'), 60000)
         threading.Thread(target=self.watch_niri, daemon=True).start()
         threading.Thread(target=self.watch_ime, daemon=True).start()
+        self._privacy_watcher = privacy.Watcher(lambda st: GLib.idle_add(self._got_privacy, st))
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         self.bus.signal_subscribe(None, 'org.freedesktop.DBus.Properties', 'PropertiesChanged', '/org/mpris/MediaPlayer2', None,
                                   Gio.DBusSignalFlags.NONE, lambda *_: self.ask_songs())
         self.bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged', None, MPRIS,
                                   Gio.DBusSignalFlags.MATCH_ARG0_NAMESPACE, lambda *_: self.ask_songs())
         self.ask_songs()
+        self._watch_net()
         self.hub = None                            # what used to be announced on the ruler: microphone, lock keys, ...
 
     def tell(self, what):
         for ear in list(self.ears):
             ear(what)
+
+    def _got_privacy(self, state):
+        if state != self.privacy:
+            self.privacy = state
+            self.tell('privacy')
+        return False
+
+    def media_action(self, action):
+        """Send PlayPause / Next / Previous directly to the active MPRIS player over the session bus."""
+        bus_name = (self.song or {}).get('bus') or self.last_player
+        if not bus_name or action not in ('PlayPause', 'Next', 'Previous'):
+            return
+        try:
+            self.bus.call(bus_name, '/org/mpris/MediaPlayer2', PLAYER, action, None, None,
+                          Gio.DBusCallFlags.NONE, 1000, None, None)
+        except GLib.Error:
+            pass
 
     def got_volume(self, volume, muted, quiet):
         old = (self.volume, self.muted, self.heard)
@@ -192,6 +216,17 @@ class News(facts.Facts):
             out.append((w['id'], bool(w.get('is_active')), title_of(front.get('app_id')) if front and front.get('workspace_id') == w['id'] else '', len(inside)))
         return out
 
+    def is_fullscreen(self, output, width, height):
+        """True when the active window on `output` covers the entire monitor (true fullscreen, hiding a TOP/BOTTOM bar)."""
+        for w in self.spaces.values():
+            if w.get('output') == output and w.get('is_active'):
+                win = self.windows.get(w.get('active_window_id'))
+                if not win or win.get('is_minimized'):
+                    return False
+                size = (win.get('layout') or {}).get('window_size') or (0, 0)
+                return size[0] >= width - 2 and size[1] >= height - 2
+        return False
+
     def programs(self, output):
         """([(program, its windows, the one used last)] on a monitor, from the first workspace to the last; the one you are in or None)."""
         found, here = {}, None
@@ -258,11 +293,73 @@ class News(facts.Facts):
             t = self.hub.trans = None
         return str(t.get('label') or '') if t else ''
 
-    @staticmethod
-    def net():
-        """What the status canvas knows (its island needs it anyway): Wi-Fi 0..3 bars or None when off, names of Bluetooth devices."""
-        s = read_json(vol(STATE / 'status-capsule/status.json')).get('state')
-        s = s if isinstance(s, dict) else {}
-        power = s.get('wifi')
-        bars = None if s.get('wifi_on') is False else 0 if not isinstance(power, (int, float)) else 3 if power > 60 else 2 if power > 32 else 1
-        return bars, bool(s.get('bt_n'))
+    # ------------------------------------------------------------------ Wi-Fi & Bluetooth (live System D-Bus)
+    def _watch_net(self):
+        try:
+            self.sys_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            self.sys_bus.signal_subscribe('org.bluez', 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+                                          None, None, Gio.DBusSignalFlags.NONE, lambda *_: self.ask_net())
+            self.sys_bus.signal_subscribe('org.bluez', 'org.freedesktop.DBus.ObjectManager', 'InterfacesAdded',
+                                          None, None, Gio.DBusSignalFlags.NONE, lambda *_: self.ask_net())
+            self.sys_bus.signal_subscribe('org.bluez', 'org.freedesktop.DBus.ObjectManager', 'InterfacesRemoved',
+                                          None, None, Gio.DBusSignalFlags.NONE, lambda *_: self.ask_net())
+            self.sys_bus.signal_subscribe('org.freedesktop.NetworkManager', 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+                                          None, None, Gio.DBusSignalFlags.NONE, lambda *_: self.ask_net())
+        except GLib.Error:
+            self.sys_bus = None
+        self.ask_net(immediate=True)
+        GLib.timeout_add_seconds(15, lambda: self.ask_net() or True)
+
+    def ask_net(self, immediate=False):
+        if immediate:
+            if self._net_asked:
+                GLib.source_remove(self._net_asked)
+                self._net_asked = 0
+            self._ask_net_now()
+        elif not self._net_asked:
+            self._net_asked = GLib.timeout_add(120, self._ask_net_now)
+
+    def _ask_net_now(self):
+        self._net_asked = 0
+        if self._net_busy:
+            self._net_again = True
+            return False
+        self._net_busy = True
+
+        def work():
+            w_on, w_str, w_ssid = self.wifi_on, self.wifi_strength, self.wifi_ssid
+            b_on, b_names = self.bt_on, list(self.bt_names)
+            try:
+                if self._net_bus is None:
+                    self._net_bus = Bus(system=True)
+                try:
+                    w_on, w_str, w_ssid = wifi(self._net_bus)
+                except OSError:
+                    pass
+                try:
+                    b_on, b_names = bluetooth(self._net_bus)
+                except OSError:
+                    pass
+            finally:
+                GLib.idle_add(self._got_net, bool(w_on), w_str, str(w_ssid or ''), bool(b_on), list(b_names))
+
+        threading.Thread(target=work, daemon=True).start()
+        return False
+
+    def _got_net(self, w_on, w_str, w_ssid, b_on, b_names):
+        self._net_busy = False
+        old = (self.wifi_on, self.wifi_strength, self.wifi_ssid, self.bt_on, self.bt_names)
+        self.wifi_on, self.wifi_strength, self.wifi_ssid = w_on, w_str, w_ssid
+        self.bt_on, self.bt_names = b_on, b_names
+        if (w_on, w_str, w_ssid, b_on, b_names) != old:
+            self.tell('net')
+        if self._net_again:
+            self._net_again = False
+            self.ask_net()
+        return False
+
+    def net(self):
+        """Live Wi-Fi 0..3 bars (or None when off) and Bluetooth power state directly from System D-Bus."""
+        power = self.wifi_strength
+        bars = None if not self.wifi_on else 0 if not isinstance(power, (int, float)) else 3 if power > 60 else 2 if power > 32 else 1
+        return bars, self.bt_on

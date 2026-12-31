@@ -294,7 +294,13 @@ class Lock(Z.Zihui):
     # ------------------------------------------------------------------ what may be read
     def news(self):
         self.last, self.dnd = None, False
-        self.waiting = sum(1 for r in Z.history() if r.get('ts', 0) > self.since)
+        hide_cnt = False
+        try:
+            n_cfg = json.loads((Path.home() / '.config/archipel/settings.json').read_text()).get('notifications') or {}
+            hide_cnt = bool(n_cfg.get('lockscreen_hide_count', False))
+        except Exception:
+            pass
+        self.waiting = 0 if hide_cnt else sum(1 for r in Z.history() if r.get('ts', 0) > self.since)
 
     def phrases(self):
         t, out = time.localtime(), []

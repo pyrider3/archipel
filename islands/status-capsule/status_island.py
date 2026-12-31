@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 import sys as _sys
 _sys.path.append(str(Path(__file__).resolve().parents[2] / 'islands/kit'))
-from live import awake, framed, on_change, through, vol  # noqa: E402
+from live import Bus as LiveBus, awake, bluetooth as live_bt, framed, on_change, through, vol, wifi as live_wifi  # noqa: E402
 
 _LAYER = '/usr/lib/libgtk4-layer-shell.so'
 if 'gi.repository.Gtk4LayerShell' not in sys.modules and _LAYER not in os.environ.get('LD_PRELOAD', '') and os.path.exists(_LAYER):
@@ -41,6 +41,7 @@ from gi.repository import Gtk4LayerShell as LS  # noqa: E402
 
 import barpos  # noqa: E402
 import gfx  # noqa: E402
+import light as LIGHT  # noqa: E402
 from clock_island import dl, ease_back, ctext, live  # noqa: E402
 from gfx import THEME, Spring, clamp, lerp, rrect  # noqa: E402
 
@@ -355,6 +356,13 @@ class StatusIsland:
         self.view = None
         self.rows_a = 0.0
         self._row_t0 = time.monotonic()
+        self._direct_busy = False
+        self._direct_last = 0.0
+        self._direct_bus = None
+        self._vol_lock = threading.Lock()
+        self._vol_wake = threading.Event()
+        self._vol_jobs = {}
+        self._vol_worker_on = False
         cmd = read_json(STATE / 'island-cmd.json')
         self.cmd_seq = cmd.get('seq') if isinstance(cmd, dict) else None
         self._hovered_before = False
@@ -420,28 +428,99 @@ class StatusIsland:
         GLib.timeout_add(700, lambda: (self.win.set_visible(False) if not self.is_open else None) or False)
         return False
 
+    def _canvas_alive(self, st=None):
+        st = read_json(vol(STATE / 'status.json')) if st is None else st
+        if not isinstance(st, dict):
+            return False
+        try:
+            return (time.time() - float(st.get('updated', 0))) < 4.0
+        except (TypeError, ValueError):
+            return False
+
+    def _poll_direct_status(self, force=False):
+        """Lightweight direct status read when capsule_canvas.py isn't running (fused/words/stickers)."""
+        now = time.monotonic()
+        if self._direct_busy or (not force and now - self._direct_last < 0.7):
+            return
+        self._direct_busy = True
+        self._direct_last = now
+
+        def work():
+            try:
+                dev, bl_path, max_raw = LIGHT.backlight_info()
+                raw = LIGHT.read_raw(bl_path)
+                bright = round(100.0 * raw / max_raw, 1) if raw is not None else None
+                rc, out, _ = run(['wpctl', 'get-volume', '@DEFAULT_AUDIO_SINK@'], timeout=1.5)
+                vol_val = muted_val = None
+                if rc == 0 and out:
+                    parts = out.split()
+                    if len(parts) >= 2:
+                        try:
+                            vol_val = round(float(parts[1]) * 100.0, 1)
+                            muted_val = '[MUTED]' in out
+                        except ValueError:
+                            pass
+                bt_on = wifi_on = wifi_sig = ssid = None
+                bt_n = None
+                try:
+                    if self._direct_bus is None:
+                        self._direct_bus = LiveBus(system=True)
+                    bt_on, bt_names = live_bt(self._direct_bus)
+                    bt_n = len(bt_names)
+                    wifi_on, wifi_sig, ssid = live_wifi(self._direct_bus)
+                except OSError:
+                    pass
+
+                def apply():
+                    t = time.monotonic()
+                    if dev:
+                        self.s['device'] = dev
+                        self.s['max_raw'] = max_raw
+                    if bright is not None and t > self.hold.get('bright', 0):
+                        self.s['bright'] = bright
+                    if vol_val is not None and t > self.hold.get('vol', 0):
+                        self.s['vol'] = vol_val
+                        self.s['muted'] = muted_val
+                    if bt_on is not None and t > self.hold.get('bt', 0):
+                        self.s['bt_on'] = bool(bt_on)
+                        self.s['bt_n'] = bt_n
+                    if wifi_on is not None and t > self.hold.get('wifi', 0):
+                        self.s['wifi_on'] = bool(wifi_on)
+                        self.s['wifi'] = wifi_sig
+                        self.s['ssid'] = ssid or ''
+                    return False
+
+                GLib.idle_add(apply)
+            finally:
+                self._direct_busy = False
+
+        threading.Thread(target=work, daemon=True).start()
+
     def read_status(self):
         st = read_json(vol(STATE / 'status.json'))
-        if not isinstance(st, dict):
+        if isinstance(st, dict) and self._canvas_alive(st):
+            s = st.get('state') or {}
+            now = time.monotonic()
+            if now > self.hold.get('vol', 0):
+                self.s['vol'], self.s['muted'] = s.get('vol', self.s.get('vol', 0)), bool(s.get('muted', False))
+            if now > self.hold.get('bright', 0):
+                self.s['bright'] = s.get('bright', self.s.get('bright', 100))
+            if now > self.hold.get('bt', 0):
+                self.s['bt_on'] = bool(s.get('bt_on'))
+            if now > self.hold.get('wifi', 0):
+                self.s['wifi_on'] = s.get('wifi_on') is not False
+            for k in ('bt_n', 'wifi', 'ssid', 'device', 'max_raw'):
+                self.s[k] = s.get(k, self.s.get(k))
+            if st.get('cells'):
+                self.cells = st['cells']
+            self.status_raw = st
             return
-        s = st.get('state') or {}
-        now = time.monotonic()
-        if now > self.hold.get('vol', 0):
-            self.s['vol'], self.s['muted'] = s.get('vol', self.s.get('vol', 0)), bool(s.get('muted', False))
-        if now > self.hold.get('bright', 0):
-            self.s['bright'] = s.get('bright', self.s.get('bright', 100))
-        if now > self.hold.get('bt', 0):
-            self.s['bt_on'] = bool(s.get('bt_on'))
-        if now > self.hold.get('wifi', 0):
-            self.s['wifi_on'] = s.get('wifi_on') is not False
-        for k in ('bt_n', 'wifi', 'ssid', 'device', 'max_raw'):
-            self.s[k] = s.get(k, self.s.get(k))
-        if st.get('cells'):
-            self.cells = st['cells']
-        self.status_raw = st
+        if self.is_open:
+            self._poll_direct_status()
 
     def _read_tick(self):
-        self.read_status()
+        if self.is_open or self._canvas_alive():
+            self.read_status()
         return True
 
     # ----------------------------------------------------- capsule position
@@ -587,6 +666,8 @@ class StatusIsland:
         # what catches a click outside comes a moment later: the island is not to wait for it
         GLib.timeout_add(45, lambda: (self.catcher.present() if self.is_open else None) or False)
         self.win.present()
+        if not self._canvas_alive():
+            self._poll_direct_status(force=True)
         self.refresh_page(first=True)
         self._start_frames()
 
@@ -977,49 +1058,85 @@ class StatusIsland:
         self.app_icons[gid] = pb
         return pb
 
+    def _queue_audio(self, key, fn):
+        """Coalesced single-thread worker for audio slider drags (latest value wins, zero fork storms)."""
+        with self._vol_lock:
+            self._vol_jobs[key] = fn
+            if not self._vol_worker_on:
+                self._vol_worker_on = True
+                threading.Thread(target=self._audio_worker, daemon=True).start()
+            self._vol_wake.set()
+
+    def _audio_worker(self):
+        while True:
+            self._vol_wake.wait()
+            while True:
+                with self._vol_lock:
+                    if not self._vol_jobs:
+                        self._vol_wake.clear()
+                        break
+                    key, fn = self._vol_jobs.popitem()
+                try:
+                    fn()
+                except Exception:
+                    pass
+
     # --- slider actions
     def send(self, key, v, final=False):
         now = time.monotonic()
-        if not final and now - self.last_sent.get(key, 0) < .04:
+        if not final and now - self.last_sent.get(key, 0) < .016:
             return
         self.last_sent[key] = now
         self.hold[key] = now + .9
         if key == 'vol':
             v = clamp(v, 0, 100)
             self.s['vol'] = v
-            if self.s.get('muted') and v > 0:
+            unmute = bool(self.s.get('muted') and v > 0)
+            if unmute:
                 self.s['muted'] = False
-                spawn(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', '0'])
-            spawn(['wpctl', 'set-volume', '@DEFAULT_AUDIO_SINK@', '%.3f' % (v / 100)])
+            self._queue_audio('vol', lambda val=v, um=unmute: (
+                run(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', '0'], timeout=2) if um else None,
+                run(['wpctl', 'set-volume', '@DEFAULT_AUDIO_SINK@', '%.3f' % (val / 100)], timeout=2),
+            ))
         elif key == 'mic':
             if self.switching_source:
                 return
             v = clamp(v, 0, 100)
             self.mic = v
-            if self.mic_muted and v > 0:
+            unmute = bool(self.mic_muted and v > 0)
+            if unmute:
                 self.mic_muted = False
-                spawn(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SOURCE@', '0'])
-            spawn(['wpctl', 'set-volume', '@DEFAULT_AUDIO_SOURCE@', '%.3f' % (v / 100)])
+            self._queue_audio('mic', lambda val=v, um=unmute: (
+                run(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SOURCE@', '0'], timeout=2) if um else None,
+                run(['wpctl', 'set-volume', '@DEFAULT_AUDIO_SOURCE@', '%.3f' % (val / 100)], timeout=2),
+            ))
         elif key.startswith('app:'):
             g = self._app(key[4:])
             if not g:
                 return
             v = clamp(v, 0, 100)
             g['vol'] = v
-            for i in g['idx']:
-                if g['mute'] and v > 0:
-                    spawn(['pactl', 'set-sink-input-mute', str(i), '0'])
-                spawn(['pactl', 'set-sink-input-volume', str(i), '%d%%' % round(v)])
-            if g['mute'] and v > 0:
+            idxs = list(g['idx'])
+            unmute = bool(g['mute'] and v > 0)
+            if unmute:
                 g['mute'] = False
+            self._queue_audio(key, lambda val=v, ids=idxs, um=unmute: [
+                (run(['pactl', 'set-sink-input-mute', str(i), '0'], timeout=2) if um else None,
+                 run(['pactl', 'set-sink-input-volume', str(i), '%d%%' % round(val)], timeout=2))
+                for i in ids
+            ])
         elif key == 'bright':
             v = clamp(v, 1, 100)
             self.s['bright'] = v
             dev = self.s.get('device')
+            max_raw = self.s.get('max_raw')
+            if not dev:
+                dev, _, max_raw = LIGHT.backlight_info()
+                if dev:
+                    self.s['device'], self.s['max_raw'] = dev, max_raw
             if dev:
-                raw = max(1, round(v / 100 * float(self.s.get('max_raw') or 1)))
-                spawn(['busctl', 'call', 'org.freedesktop.login1', '/org/freedesktop/login1/session/auto',
-                       'org.freedesktop.login1.Session', 'SetBrightness', 'ssu', 'backlight', dev, str(raw)])
+                raw = max(1, round(v / 100 * float(max_raw or 1)))
+                LIGHT.set_light(dev, raw)
 
     def toggle_mute(self, which):
         if which == 'vol':

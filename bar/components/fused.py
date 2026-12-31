@@ -657,10 +657,11 @@ class Notes(Solid, Bell):
 
 
 class State(Solid, Signs):
-    """Bluetooth, Wi-Fi, the volume and the brightness. What is being changed gets a bar beside it for a while."""
-    canvas = 'capsule_canvas.py'
-    says = ('volume', 'brightness')
+    """Bluetooth, Wi-Fi, the volume, the brightness, and macOS-style mic/camera/screen-share privacy dots."""
+    canvas = None
+    says = ('volume', 'brightness', 'privacy', 'net')
     LONG = 102.0
+    PRIV_COLORS = (('cam', '#30d158'), ('mic', '#ff9f0a'), ('screen', '#bf5af2'))
 
     def prepare(self):
         self.blue_ = self.sign('blue', 11)
@@ -672,11 +673,15 @@ class State(Solid, Signs):
             b.fade = Sp(0, 200, 28, .004)
         self.net, self.known, self.light = None, None, None
         self.light_hold, self.light_drive, self._light_sent_at, self._light_sent_raw = 0.0, False, 0.0, None
+        self.scrubbing = None
         self.lamp, self.top = next(((d, None) for d in self.lamps_()), (None, None))
         self.top = self.raw('max_brightness') or 1
         self.shown = dict(volume=Sp(0, 240, 28, .001), brightness=Sp(0, 240, 28, .001))
         self.value = dict(volume=Sp(0, 220, 29, .0005), brightness=Sp(0, 220, 29, .0005))
-        self.movers += [*self.shown.values(), *self.value.values()]
+        self.priv_s = Sp(0, 240, 28, .001)
+        self.priv_dots = []
+        self.priv_x = 0.0
+        self.movers += [*self.shown.values(), *self.value.values(), self.priv_s]
         self.until, self.ready = dict(volume=0.0, brightness=0.0), time.monotonic() + 3
         self.percent = F.word(self, 13, 700, self.ink) if self.on('number', False) else None
         self.shows = [k for k in ('bluetooth', 'wifi', 'volume', 'brightness') if self.on(k)]
@@ -707,7 +712,7 @@ class State(Solid, Signs):
 
     def put_away(self, what):
         rest = self.until[what] - time.monotonic()
-        if self.shown[what].t and (rest > 0 or self.over == what + ' bar'):
+        if self.shown[what].t and (rest > 0 or self.over == what + ' bar' or self.scrubbing == what):
             self.later(int(max(.3, rest) * 1000) + 40, lambda: self.put_away(what))
         else:
             self.shown[what].t = 0.0
@@ -715,7 +720,18 @@ class State(Solid, Signs):
 
     def heard(self, what):
         if what == 'brightness':
-            self.light_drive, self.light_hold = False, 0.0
+            # External brightness change (e.g. Fn key via archipel-brightness): smoothly glide bar to exact target
+            self.light_drive = False
+            if self.news.light is not None:
+                v = clamp(self.news.light, 0.0, 1.0)
+                self.light = v
+                self.light_hold = time.monotonic() + .30
+                self._light_sent_raw = round(self.top * v)
+                self.value['brightness'].t = v
+                self.present('brightness', force=True)
+                self.move_on()
+                return
+            self.light_hold = 0.0
         super().heard(what)
 
     def look_at_light(self):
@@ -755,8 +771,34 @@ class State(Solid, Signs):
             self.light_drive = False
             self.light_hold = max(self.light_hold, now + .25)
 
+    def _sync_net(self):
+        bars, bt_on = self.news.net()
+        net = (bars, bt_on)
+        if net == self.net:
+            return False
+        self.net = net
+        self.recut(self.blue_, 'blue', dim=() if bt_on else ('blue',))
+        if bars is None:
+            self.recut(self.wifi, ('arc0', 'arc1', 'arc2', 'slash'), dim=('arc0', 'arc1', 'arc2'))
+        else:
+            self.recut(self.wifi, ('arc0', 'arc1', 'arc2'), dim=tuple(n for i, n in enumerate(('arc0', 'arc1', 'arc2')) if i >= max(1, bars) or not bars))
+        return True
+
     def renew(self):
         self.look_at_light()
+        if self._sync_net():
+            self.move_on()
+        if self.on('privacy', True):
+            pr = self.news.privacy or {}
+            dots = [col for key, col in self.PRIV_COLORS if pr.get(key)]
+            if dots != self.priv_dots:
+                self.priv_dots = dots
+                self.priv_s.t = 1.0 if dots else 0.0
+                self.move_on()
+        elif self.priv_dots:
+            self.priv_dots = []
+            self.priv_s.t = 0.0
+            self.move_on()
         v, muted = self.news.volume, self.news.muted
         if (v, muted) == self.known:
             return
@@ -779,6 +821,14 @@ class State(Solid, Signs):
     def live(self, now, dt):
         """Everything stands where the bars leave room."""
         x, self.spots = 11.0, []                           # x: the middle of the next sign
+        pk = clamp(self.priv_s.x, 0, 1.05)
+        if pk > .01:
+            n_dots = max(1, len(self.priv_dots))
+            pw = (12.0 + (n_dots - 1) * 11.0) * pk
+            self.priv_x = x - 3.0
+            if pk > .2:
+                self.spots.append(('privacy', self.priv_x - 6.0, self.priv_x + pw + 6.0))
+            x += pw + 10.0 * pk
         for what in self.shows:
             if what == 'brightness' and self.light is None:
                 continue
@@ -801,6 +851,18 @@ class State(Solid, Signs):
         self.live(0, 0)
 
     def extra(self, snap, layer):
+        pk = clamp(self.priv_s.x, 0, 1.0)
+        if pk > .04 and self.priv_dots:
+            for i, col in enumerate(self.priv_dots):
+                cx = self.priv_x + 4.0 + i * 11.0
+                r_halo = 6.2 * pk
+                snap.push_rounded_clip(rounded(cx - r_halo, MID - r_halo, r_halo * 2, r_halo * 2, r_halo))
+                snap.append_color(rgba(col, .24 * pk), rect(cx - r_halo, MID - r_halo, r_halo * 2, r_halo * 2))
+                snap.pop()
+                r = 3.6 * pk
+                snap.push_rounded_clip(rounded(cx - r, MID - r, r * 2, r * 2, r))
+                snap.append_color(rgba(col, pk), rect(cx - r, MID - r, r * 2, r * 2))
+                snap.pop()
         for what, l in self.starts.items():
             k = clamp(self.shown[what].x, 0, 1.1)
             if k > .06:
@@ -823,29 +885,47 @@ class State(Solid, Signs):
         due = now >= self.next_check
         Wordy.tick(self, now)
         self.look_at_light()
-        if due:
-            net = self.news.net()
-            if net != self.net:
-                self.net = net
-                bars, blue = net
-                self.recut(self.blue_, 'blue', dim=() if blue else ('blue',))
-                if bars is None:
-                    self.recut(self.wifi, ('arc0', 'arc1', 'arc2', 'slash'), dim=('arc0', 'arc1', 'arc2'))
-                else:
-                    self.recut(self.wifi, ('arc0', 'arc1', 'arc2'), dim=tuple(n for i, n in enumerate(('arc0', 'arc1', 'arc2')) if i >= max(1, bars) or not bars))
-                self.move_on()
+        if due and self._sync_net():
+            self.move_on()
 
     def rises(self, spot):
-        return not spot.endswith(' bar')
+        return not spot.endswith(' bar') and spot != 'privacy'
+
+    def _bar_fraction(self, what, x):
+        l = self.starts.get(what, 0.0)
+        w = max(1.0, clamp(self.shown[what].x, 0, 1.1) * self.LONG - 18)
+        return clamp((x * self.w - l) / w)
+
+    def scrub_start(self, x, y):
+        part = self.part(x) or ''
+        if not part.endswith(' bar'):
+            return False
+        what = part[:-4]
+        self.scrubbing = what
+        self.set_to(what, self._bar_fraction(what, x))
+        return True
+
+    def scrub_move(self, x, y):
+        if not self.scrubbing:
+            return
+        self.set_to(self.scrubbing, self._bar_fraction(self.scrubbing, x))
+
+    def scrub_end(self):
+        what, self.scrubbing = self.scrubbing, None
+        if what:
+            self.until[what] = time.monotonic() + 1.8
 
     def click(self, button, x, y):
         part = self.part(x) or 'wifi'
+        if part == 'privacy':
+            if button == 1:
+                self.last_cell = 'volume'
+                self.command('open', cell='volume')
+            return
         if part.endswith(' bar'):
             what = part[:-4]
-            l = self.starts.get(what, 0.0)
-            w = max(1.0, clamp(self.shown[what].x, 0, 1.1) * self.LONG - 18)
             if button == 1:
-                self.set_to(what, clamp((x * self.w - l) / w))
+                self.set_to(what, self._bar_fraction(what, x))
             return
         if button == 1:
             self.last_cell = part
@@ -853,6 +933,10 @@ class State(Solid, Signs):
         elif button == 2 and part == 'volume':
             self.news.mute()
             self.heard('volume')
+        elif button == 3 and part == 'bluetooth':
+            from components.base import spawn
+            on = bool(self.news.bt_on)
+            spawn(['sh', '-c', 'rfkill unblock bluetooth; bluetoothctl power "$1"', 'sh', 'off' if on else 'on'])
         elif button in (2, 3):
             super(Signs, self).click(button, x, y)
 
@@ -884,6 +968,16 @@ class State(Solid, Signs):
         self.smooth_scroll(steps, axis)
 
     def tooltip(self):
+        if self.over == 'privacy':
+            pr = self.news.privacy or {}
+            lines = []
+            if pr.get('cam'):
+                lines.append('摄像头使用中：' + '、'.join(pr['cam']))
+            if pr.get('mic'):
+                lines.append('麦克风使用中：' + '、'.join(pr['mic']))
+            if pr.get('screen'):
+                lines.append('屏幕共享/录屏中：' + '、'.join(pr['screen']))
+            return ('\n'.join(lines) + '\n点击打开音频面板') if lines else ''
         self.over, was = (self.over or 'wifi').replace(' bar', ''), self.over
         try:
             return Signs.tooltip(self)
@@ -980,13 +1074,24 @@ class Squad(Solid, Plain, Component):
     blink, and the others come out from behind the first one. Drawn from few pictures, so that size, reach and speed are free."""
     plugin, plugin_id, widget = '../bar/grok', 'local/grok-bot', 'grok-bot'
     pace = 30
+    isolated = True
     BOX = 26.0                                             # how large a face is at 100 %
 
     def prepare(self):
         self.rows, self.time, self.known, self.snap = [], time.time() % 36000, None, None
-        self.next_look = self.next_check = 0.0
+        self.next_look = self.next_check = self._last_stat_read = 0.0
+        self._file_stamp = None
+        self._body_pics, self._eye_pics, self._badge_pics = {}, {}, {}
         self.gaze, self.look_x = Sp(0, 120, 20), None      # where the pointer draws the eyes
         self.more, self.label = F.word(self, 12, 700, self.soft), F.word(self, 13, 700, self.colors['error'])
+        self._cache_opts()
+
+    def _cache_opts(self):
+        self._big = self.percent('size', 60, 150)
+        self._gap = self.num('gap', 20, 10, 40) * self._big
+        self._speed = self.percent('speed', 20, 300)
+        self._reach = self.percent('reach', 0, 250)
+        self._moves = self.opts.get('animate') is not False
 
     # --- settings
     def percent(self, key, lo, hi):
@@ -994,15 +1099,17 @@ class Squad(Solid, Plain, Component):
 
     @property
     def big(self):
-        return self.percent('size', 60, 150)
+        return self._big
 
     @property
     def gap(self):
-        return self.num('gap', 20, 10, 40) * self.big
+        return self._gap
 
     def changed(self):
         super().changed()
-        self.known, self.next_look = None, 0.0
+        self._cache_opts()
+        self._badge_pics.clear()
+        self.known, self._file_stamp, self.next_look = None, None, 0.0
 
     # --- who is there
     def tick(self, now):
@@ -1016,7 +1123,20 @@ class Squad(Solid, Plain, Component):
                 ensure_island(self.bar.host, HERE / 'grok/grok_island.py', 8)
         if now >= self.next_look:
             self.next_look = now + .5
-            self.look(G.snapshot())
+            try:
+                st1 = (G.RUN / 'snapshot.json').stat()
+                s1 = (st1.st_mtime_ns, st1.st_size)
+            except OSError:
+                s1 = None
+            try:
+                st2 = (G.DATA / 'bar-pins.json').stat()
+                s2 = (st2.st_mtime_ns, st2.st_size)
+            except OSError:
+                s2 = None
+            stamp = (s1, s2)
+            if stamp != self._file_stamp or now - self._last_stat_read >= 5.0:
+                self._file_stamp, self._last_stat_read = stamp, now
+                self.look(G.snapshot())
 
     def look(self, snap):
         self.snap = snap
@@ -1070,10 +1190,10 @@ class Squad(Solid, Plain, Component):
     # --- motion
     @property
     def moves(self):
-        return self.opts.get('animate') is not False
+        return self._moves
 
     def lively(self):
-        return self.moves and any(f['mood'] != 'asleep' for f in self.rows) or any(f['ease'] is None or f['busy'] for f in self.rows)
+        return self._moves and any(f['mood'] != 'asleep' for f in self.rows) or any(f['ease'] is None or f['busy'] for f in self.rows)
 
     def near_at(self, x):
         want = 0.0
@@ -1086,7 +1206,7 @@ class Squad(Solid, Plain, Component):
             self.move_on()
 
     def live(self, now, dt):
-        self.time += dt * self.percent('speed', 20, 300)
+        self.time += dt * self._speed
         self.gaze.step(dt, .002)
         k = 1 - math.exp(-dt * 9)
         for f in list(self.rows):
@@ -1106,8 +1226,8 @@ class Squad(Solid, Plain, Component):
         openness, asleep, working, waiting, _a = f['ease']
         gaze = gaze_y = angle = hop = 0.0
         breath, slant = 1.0, -28 + 20 * waiting - 6 * working
-        if self.moves:
-            far, s = self.percent('reach', 0, 250), self.time + f['ahead']
+        if self._moves:
+            far, s = self._reach, self.time + f['ahead']
             t, awake = s % 36, 1 - asleep
             for a, b in zip(G.POSES, G.POSES[1:]):
                 if a[0] <= t < b[0]:
@@ -1139,13 +1259,27 @@ class Squad(Solid, Plain, Component):
         return angle, hop, breath, gaze, gaze_y + .5 - 1.1 * working, max(2.2, 9.8 * openness), slant
 
     # --- drawing
+    def _body_pic(self, shape, color):
+        key = (shape, color)
+        p = self._body_pics.get(key)
+        if p is None:
+            p = self._body_pics[key] = F.grok_body(shape, color, G.SHAPES)
+        return p
+
+    def _eye_pic(self, near):
+        p = self._eye_pics.get(near)
+        if p is None:
+            p = self._eye_pics[near] = F.grok_eye(near)
+        return p
+
     def show(self, snap, scale, now):
-        big = self.big
+        big = self._big
         unit, x, at = self.BOX * big / 40, 0.0, []
         for f in self.rows:
             p = f['p'] ** 2 * (3 - 2 * f['p'])
-            x += self.gap * p if f['id'] != 'lead' else 0
+            x += self._gap * p if f['id'] != 'lead' else 0
             at.append((f, x, p))
+        q = round(scale * unit * 2, 3)
         for f, x, p in reversed(at):                       # the first one lies on top: the others come out from behind it
             if f['ease'] is None or p <= .01:
                 continue
@@ -1157,15 +1291,16 @@ class Squad(Solid, Plain, Component):
             snap.translate(point(x + 20 * unit, MID + hop * unit))
             snap.rotate(angle)
             snap.scale(unit * breath, unit * breath)
-            q = round(scale * unit * 2, 3)
-            self.stamp(snap, F.grok_body(f['shape'], f['color'], G.SHAPES), q)
+            self.stamp(snap, self._body_pic(f['shape'], f['color']), q)
+            near = max(2.5, round(high * 2) / 2)
+            eye = self._eye_pic(near)
+            ey_scale = high / near
             for side in (-1, 1):
                 snap.save()
                 snap.translate(point(4 * side + gaze, gaze_y - side))
                 snap.rotate(slant)
-                near = max(2.5, round(high * 2) / 2)
-                snap.scale(1, high / near)
-                self.stamp(snap, F.grok_eye(near), q)
+                snap.scale(1, ey_scale)
+                self.stamp(snap, eye, q)
                 snap.restore()
             snap.restore()
             if alpha < .995:
@@ -1180,14 +1315,18 @@ class Squad(Solid, Plain, Component):
         snap.append_texture(p.at(q)[1], rect(-p.w / 2, -p.h / 2, p.w, p.h))
 
     def badge(self, snap, text, x, y, p, scale):
-        k = max(.85, min(1.15, self.big))
-        w = 17 if len(text) > 1 else 12.5
+        k = max(.85, min(1.15, self._big))
+        col = self.colors['error'] if text == '!' else self.blue
+        pair = self._badge_pics.get((text, col))
+        if pair is None:
+            w = 17 if len(text) > 1 else 12.5
+            pair = self._badge_pics[(text, col)] = (F.dot(w, 12.5, col), F.text(text, 9.5, 900, ON))
         snap.save()
         snap.translate(point(round(x * scale) / scale, round(y * scale) / scale))
         snap.scale(k * p, k * p)
         q = round(scale * k, 3)
-        self.stamp(snap, F.dot(w, 12.5, self.colors['error'] if text == '!' else self.blue), q)
-        self.stamp(snap, F.text(text, 9.5, 900, ON), q)
+        self.stamp(snap, pair[0], q)
+        self.stamp(snap, pair[1], q)
         snap.restore()
 
     def rises(self, spot):

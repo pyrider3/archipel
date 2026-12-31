@@ -104,26 +104,6 @@ class ToastStack(Stack):
     def _hit_chip(self):
         return None
 
-    def _render_card(self, c, hov, xhot):
-        surf = super()._render_card(c, hov, xhot)
-        if c.item.pills:
-            cr = cairo.Context(surf)
-            th = THEME
-            for p in c.item.pills:
-                px, py = CM + p['x'], CM + p['y']
-                rrect(cr, px, py, p['w'], p['h'], p['h'] / 2)
-                cr.set_source_rgba(*th.accent, .2)
-                cr.fill()
-                gfx.draw_layout(cr, p['lay'], px + 14, py + (p['h'] - gfx.text_size(p['lay'])[1]) / 2, (*th.accent, 1))
-        return surf
-
-    def _pill_at(self, c, pt):
-        for p in c.item.pills:
-            x, y = PADX + p['x'], c.y.x + p['y']
-            if x <= pt[0] <= x + p['w'] and y <= pt[1] <= y + p['h']:
-                return p
-        return None
-
     def _drag_end(self, g, dx, dy):
         c, self.drag_card = self.drag_card, None
         press, self.press = self.press, None
@@ -134,6 +114,10 @@ class ToastStack(Stack):
             if pill is not None:
                 self.on_action(c.n.id, pill['key'])
                 self._dismiss(c)
+            elif self._on_mute(c, press):
+                self.mgr.toggle_mute_app(c.n.app or c.n.desktop)
+                c.cache = None
+                self._start_frames()
             elif self._on_close(c, press):
                 self._dismiss(c)
             elif c.item.default_action:
@@ -215,7 +199,7 @@ class BellLayer:
     def _ensure(self):
         if self.toasts is None and self.mgr is not None:
             self.toasts = ToastStack(self.app, self.mgr, self.on_action, self.on_closed)
-            self.stack = Stack(self.app, self.mgr, lambda n: Item(n, pills=False), STACK_RIGHT, 0, self.on_closed)
+            self.stack = Stack(self.app, self.mgr, lambda n: Item(n, pills=True, icon=False), STACK_RIGHT, 0, self.on_closed)
             self._apply_bell()
         return self.toasts is not None
 

@@ -8,6 +8,8 @@ import fcntl
 import json
 import math
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -33,7 +35,7 @@ from gi.repository import Gtk4LayerShell as LS  # noqa: E402
 
 import barpos  # noqa: E402
 import gfx  # noqa: E402
-from live import through  # noqa: E402
+from live import on_change, through  # noqa: E402
 import grok_faces as F  # noqa: E402
 import grok_model as M  # noqa: E402
 from gfx import THEME, Spring, clamp, lerp, rrect  # noqa: E402
@@ -78,13 +80,17 @@ class Island:
         self.chat_at = self.text_at = 0.0
         self.hover = {}
         self.drafts, self.busy, self.notice, self.pending = {}, set(), '', {}
+        self.last_sent, self._msg_texts = {}, {}
+        self._notice_until, self._copied_id, self._copied_until = 0.0, None, 0.0
+        self._snap_sig, self._snap_written_at = None, 0.0
         self.msgs, self.msg_error, self.msgs_at = [], '', 0.0
         self.seen, self.bubbles = {}, {}
-        self.scroll, self.follow, self.content_h, self.view_h = Spring(0, omega=20, zeta=.95), True, 0.0, 1.0
+        self.scroll, self.follow, self.has_new_below, self.content_h, self.view_h = Spring(0, omega=20, zeta=.95), True, False, 0.0, 1.0
         self.preedit, self.touched = False, 0.0       # touched: when the pointer or a key last did something
         self.screen_w = 1755.0
         self.update()
         GLib.timeout_add(1000, self.update)
+        on_change(F.RUN / 'chat.json', self._on_chat_file, every=2000)
         gfx.warm_on(F.RUN / 'near.json')
         self.seat, self.small, self.top, self.right = None, (PILL_W, PILL_H), TOP, RIGHT
         if self.opts.get('autostart_bridge') is not False:
@@ -100,16 +106,26 @@ class Island:
             if self.settings.changed():
                 self.settings.load()
                 self.load_options()
+            if self.is_open and self.chat:
+                self.bots.watch(self.chat)
             snap = self.bots.update()
-            tmp = F.RUN / 'snapshot.tmp'
-            tmp.write_text(json.dumps(snap, ensure_ascii=False))
-            os.replace(tmp, F.RUN / 'snapshot.json')
+            now = time.monotonic()
+            sig = json.dumps({k: v for k, v in snap.items() if k != 'updated'}, ensure_ascii=False, sort_keys=True)
+            if sig != self._snap_sig or now - self._snap_written_at >= 8.0 or not (F.RUN / 'snapshot.json').exists():
+                tmp = F.RUN / 'snapshot.tmp'
+                tmp.write_text(json.dumps(snap, ensure_ascii=False))
+                os.replace(tmp, F.RUN / 'snapshot.json')
+                self._snap_sig, self._snap_written_at = sig, now
             (F.RUN / 'island-alive').write_text(str(time.time()))
             if self.selected and self.agent(self.selected) is None:
                 self.fold()
         except Exception:
             self.report()
         return True
+
+    def _on_chat_file(self):
+        if self.is_open and self.chat:
+            self.read_chat(from_watch=True)
 
     def report(self):
         try:
@@ -229,7 +245,7 @@ class Island:
         click.connect('released', lambda _g, _n, x, y: self.click(x, y))
         da.add_controller(click)
         right = Gtk.GestureClick(button=3)
-        right.connect('released', lambda *_: self.close())
+        right.connect('released', lambda _g, _n, x, y: self.right_click(x, y))
         da.add_controller(right)
         wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
         wheel.connect('scroll', self.wheel)
@@ -288,7 +304,9 @@ class Island:
     def close(self):
         if not self.is_open:
             return
+        self.bots.unwatch()
         self.is_open, self.chat, self.closed_at = False, None, time.monotonic()
+        self.has_new_below = False
         gfx.leave()
         self.w.o, self.w.z, self.h.o, self.h.z = 25, .9, 22, .9
         self.keep_draft()
@@ -352,10 +370,42 @@ class Island:
             surface.set_input_region(cairo.Region([cairo.RectangleInt(*key)]) if key else cairo.Region())
 
     # ------------------------------------------------------------------- input
-    def key(self, _c, key, _code, _mods):
+    def set_notice(self, text, ttl=0.0):
+        self.notice = text
+        self._notice_until = (time.monotonic() + ttl) if ttl > 0 else 0.0
+        self.touched = time.monotonic()
+
+    def copy_text(self, text, mid=None, label='已复制消息到剪贴板'):
+        if not text:
+            return
+        try:
+            disp = Gdk.Display.get_default()
+            if disp is not None:
+                disp.get_clipboard().set(text)
+        except Exception:
+            pass
+        if shutil.which('wl-copy'):
+            def _wl():
+                try:
+                    subprocess.run(['wl-copy'], input=text.encode('utf-8'), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            threading.Thread(target=_wl, daemon=True).start()
+        self._copied_id = mid
+        self._copied_until = time.monotonic() + 1.8
+        self.set_notice(label, 2.0)
+        if self.da is not None:
+            self.da.queue_draw()
+
+    def key(self, _c, key, _code, mods):
         if key == Gdk.KEY_Escape:
             self.fold() if self.chat else self.close()
             return True
+        if self.chat and (mods & Gdk.ModifierType.CONTROL_MASK) and (mods & Gdk.ModifierType.SHIFT_MASK) and key in (Gdk.KEY_C, Gdk.KEY_c):
+            target = next((m for m in reversed(self.msgs) if not m['mine']), None) or (self.msgs[-1] if self.msgs else None)
+            if target:
+                self.copy_text(target['text'], mid=target['id'], label='已复制最新回复')
+                return True
         return False
 
     def compose_key(self, _c, key, _code, mods):
@@ -368,6 +418,14 @@ class Island:
             else:
                 self.submit()
             return True
+        if key == Gdk.KEY_Up and not self.preedit and not (mods & (Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK)):
+            b = self.view.get_buffer()
+            prev = self.last_sent.get(self.chat)
+            if b.get_char_count() == 0 and prev:
+                b.set_text(prev)
+                b.place_cursor(b.get_end_iter())
+                self.view.scroll_mark_onscreen(b.get_insert())
+                return True
         return False
 
     def composing(self, _view, text):
@@ -388,13 +446,23 @@ class Island:
 
     def point(self, at):
         self.pointer, self.touched = at, time.monotonic()
-        self.da.set_cursor_from_name('pointer' if at and self.hit(*at) else None)
+        key = self.hit(*at) if at else None
+        self.da.set_cursor_from_name('pointer' if key and not key.startswith('msg:') else None)
 
     def hit(self, x, y):
         for key, zx, zy, zw, zh in reversed(self.zones):
             if zx <= x <= zx + zw and zy <= y <= zy + zh:
                 return key
         return None
+
+    def right_click(self, x, y):
+        key = self.hit(x, y)
+        if key and (key.startswith('msg:') or key.startswith('copy:')):
+            mid = key.split(':', 1)[1]
+            if mid in self._msg_texts:
+                self.copy_text(self._msg_texts[mid], mid=mid, label='已复制该条消息')
+                return
+        self.close()
 
     def click(self, x, y):
         key = self.hit(x, y)
@@ -423,6 +491,17 @@ class Island:
             self.shown_at = time.monotonic()
         elif kind == 'send':
             self.submit()
+        elif kind == 'copy':
+            if arg in self._msg_texts:
+                self.copy_text(self._msg_texts[arg], mid=arg, label='已复制消息到剪贴板')
+        elif kind == 'scroll_bottom':
+            self.follow = True
+            self.has_new_below = False
+            self.scroll.t = max(0.0, self.content_h - self.view_h)
+            self.touched = time.monotonic()
+        elif kind == 'open_app':
+            threading.Thread(target=M.open_app, daemon=True).start()
+            self.close()
 
     def wheel(self, controller, _dx, dy):
         if not self.chat:
@@ -431,6 +510,8 @@ class Island:
         end = max(0.0, self.content_h - self.view_h)
         self.scroll.t = clamp(self.scroll.t + step, 0, end)
         self.follow = self.scroll.t >= end - 4
+        if self.follow:
+            self.has_new_below = False
         self.touched = time.monotonic()
         return True
 
@@ -438,23 +519,31 @@ class Island:
     def unfold(self, agent_id):
         self.keep_draft()
         self.chat = self.selected = agent_id
-        self.chat_at, self.text_at, self.notice = time.monotonic(), 0.0, ''
-        self.msgs_at, self.follow = 0.0, True
+        self.chat_at, self.text_at, self.notice, self._notice_until = time.monotonic(), 0.0, '', 0.0
+        self.msgs_at, self.follow, self.has_new_below = 0.0, True, False
+        self._copied_id = None
         self.seen.clear()
         self.bubbles.clear()
+        self.bots.watch(agent_id, force=True)
         self.read_chat()
         self.scroll.snap(0)
         self.jump = True                              # the first picture starts at the newest message
         self.view.get_buffer().set_text(self.drafts.get(agent_id, ''))
-        self.hint.set_text('给 %s 写消息…（Enter 发送，Shift+Enter 换行）' % (self.agent(agent_id) or {}).get('name', 'BOT'))
+        self.hint.set_text('给 %s 写消息…（Enter 发送，Shift+Enter 换行，↑ 召回）' % (self.agent(agent_id) or {}).get('name', 'BOT'))
 
     def fold(self):
         if self.chat:
             self.keep_draft()
+            self.bots.unwatch()
             self.chat = None
+            self.has_new_below = False
             self.box.set_visible(False)
 
-    def read_chat(self):
+    def read_chat(self, from_watch=False):
+        if not self.selected:
+            return
+        prev_tail = (self.msgs[-1]['id'], len(self.msgs[-1]['text'])) if self.msgs else None
+        prev_len, prev_err = len(self.msgs), self.msg_error
         self.msgs_at = time.monotonic()
         self.msgs, self.msg_error = self.bots.messages(self.selected)
         limit = int(max(6, min(60, M.number(self.opts.get('chat_messages'), 24))))
@@ -463,20 +552,29 @@ class Island:
         if sent and (any(m['mine'] and m['text'].strip() == sent[0].strip() and m['id'] not in sent[2] for m in self.msgs)
                      or time.monotonic() - sent[1] > 15):
             del self.pending[self.selected]
+        new_tail = (self.msgs[-1]['id'], len(self.msgs[-1]['text'])) if self.msgs else None
+        changed = new_tail != prev_tail or len(self.msgs) != prev_len or self.msg_error != prev_err
+        if from_watch and changed:
+            if not self.follow and new_tail is not None and prev_tail is not None and new_tail != prev_tail:
+                self.has_new_below = True
+            self.touched = time.monotonic()
+            if self.da is not None:
+                self.da.queue_draw()
 
     def submit(self):
         agent_id, text = self.chat, self.text()
         if not agent_id or agent_id in self.busy:
             return
         if not text.strip():
-            self.notice = '请输入消息'
+            self.set_notice('请输入消息', 2.0)
             return
         if not self.bots.snapshot['bridgeConnected']:
-            self.notice = '桥接未连接，草稿已保留'
+            self.set_notice('桥接未连接，草稿已保留', 3.0)
             return
         self.busy.add(agent_id)
         self.drafts[agent_id] = text
-        self.notice = '正在提交…'
+        self.last_sent[agent_id] = text
+        self.set_notice('正在提交…')
         known = {m['id'] for m in self.msgs}
 
         def work():
@@ -494,9 +592,10 @@ class Island:
             if here:
                 if self.text() == text:                # not what was typed since
                     self.view.get_buffer().set_text('')
-                self.notice, self.follow = '已提交应用发送队列，等待回复', True
+                self.follow, self.has_new_below = True, False
+                self.set_notice('已提交应用发送队列，等待回复', 3.0)
         elif here:
-            self.notice = str(reply.get('error') or '发送失败，草稿已保留')
+            self.set_notice(str(reply.get('error') or '发送失败，草稿已保留'), 4.0)
         return False
 
     def place_box(self):
@@ -739,22 +838,24 @@ class Island:
 
     # --- the chat below the faces
     def bubble(self, m, name):
-        """(layout, text width, height with padding) of a message, kept until the chat is closed."""
-        key = (m['id'], len(m['text']))
-        hit = self.bubbles.get(key)
-        if hit is None:
-            lay = gfx.make_layout(markup(m['text']), 13, False, BUBBLE_W, markup=True)
+        """(layout, text width, height with padding) of a message, kept by message id so streaming updates never leak layouts."""
+        mid, text = m['id'], m['text']
+        hit = self.bubbles.get(mid)
+        if hit is None or hit[0] != text:
+            lay = gfx.make_layout(markup(text), 13, False, BUBBLE_W, markup=True)
             lay.set_spacing(int(2.5 * Pango.SCALE))
             tw, th = gfx.text_size(lay)
-            hit = self.bubbles[key] = (lay, min(BUBBLE_W, tw), th + 20)
-        return hit
+            hit = self.bubbles[mid] = (text, lay, min(BUBBLE_W, tw), th + 20)
+        return hit[1], hit[2], hit[3]
 
     def draw_chat(self, cr, left, top, open_):
         a = self.agent(self.selected)
         if a is None:
             return
         now, light, txt = time.monotonic(), self.light(), THEME.text
-        if self.chat and now - self.msgs_at >= 1:
+        if self._notice_until and now >= self._notice_until:
+            self.notice, self._notice_until = '', 0.0
+        if self.chat and now - self.msgs_at >= 1.5:
             self.read_chat()
         show = clamp(open_ * 1.4 - .1)
         gfx.fade_begin(cr, show)
@@ -762,10 +863,21 @@ class Island:
         cairo.Context.set_source_rgba(cr, *gfx.two((1, 1, 1, .18), (0, 0, 0, .12)))
         cairo.Context.fill(cr)
         self.draw_face(cr, a, left + 31, top + 25, max(2.0, 32 * ease_back((now - self.chat_at) / .38)))
-        self.label(cr, M.clean(a['name'], 24), 16, left + 56, top + 13, (*txt, 1), bold=True)
+        self.label(cr, M.clean(a['name'], 22), 16, left + 56, top + 13, (*txt, 1), bold=True)
+        # Compact quick button to jump to the full Grok Bot app window
+        app_lay = gfx.text_layout('主窗口 ↗', 10.5)
+        app_w = gfx.text_size(app_lay)[0] + 16
+        app_x, app_y = left + PW - 14 - app_w, top + 12
+        app_hot = self.zone('open_app', app_x, app_y, app_w, 24)
+        rrect(cr, app_x, app_y, app_w, 24, 12)
+        cairo.Context.set_source_rgba(cr, *gfx.two((.30, .30, .33, .95) if app_hot else (.22, .22, .25, .86),
+                                                   (1, 1, 1, .95 if app_hot else .70)))
+        cairo.Context.fill(cr)
+        gfx.draw_layout_raw(cr, app_lay, app_x + 8, app_y + 12 - gfx.text_size(app_lay)[1] / 2,
+                            gfx.two((1, 1, 1, .94), (*INK, .90)))
         state = a['state'] if self.bots.snapshot['running'] else 'asleep'
         lively = state in ('working', 'waiting')
-        self.label(cr, M.LABELS[state], 11.5, left + PW - 18, top + 17,
+        self.label(cr, M.LABELS[state], 11.5, app_x - 10, top + 17,
                    (*(THEME.accent if lively else txt), .65 + (.35 * (.5 + .5 * math.sin(self.t / .3)) if state == 'working' else 0)), align=1)
         bottom = top + CHAT_H - 14                      # from here up: buttons, the box, the messages
         self.messages(cr, a, left + 14, top + 48, PW - 28, bottom - 32 - 8 - 66 - 10 - (top + 48), open_)
@@ -779,24 +891,25 @@ class Island:
         cairo.Context.set_source_rgba(cr, *THEME.accent, (1 if hot else .92) if ok else .40)
         cairo.Context.fill(cr)
         gfx.draw_layout_raw(cr, lay, bx + 18, by + 16 - gfx.text_size(lay)[1] / 2, (1, 1, 1, 1 if ok else .7))
-        note = self.notice or ('本机桥接已连接 · 消息交由应用发送' if self.bots.snapshot['bridgeConnected'] else '桥接未连接，草稿会保留')
+        note = self.notice or ('右键或悬停消息可复制 · Ctrl+Shift+C 复制最新回复' if self.bots.snapshot['bridgeConnected'] else '桥接未连接，草稿会保留')
         self.label(cr, note, 11, left + 18, by + 8, (*txt, .8), width=bx - left - 30)
         gfx.fade_end(cr, show)
 
     def messages(self, cr, a, x, y, w, h, open_):
         now, light = time.monotonic(), self.light()
         self.view_h = h
+        self._msg_texts.clear()
         if open_ >= .6 and not self.text_at:
             self.text_at = now
         rows, total = [], 6.0
         for m in self.msgs:
             lay, tw, bh = self.bubble(m, a['name'])
-            rows.append((m['id'], m['mine'], lay, tw, bh, total))
+            rows.append((m['id'], m['mine'], m['text'], lay, tw, bh, total))
             total += bh + 8
         sent = self.pending.get(a['id'])
         if sent:
             lay, tw, bh = self.bubble(dict(id='sending', text=sent[0]), '')
-            rows.append(('sending', True, lay, tw, bh, total))
+            rows.append(('sending', True, sent[0], lay, tw, bh, total))
             total += bh + 8
         working = a['state'] == 'working' and self.bots.snapshot['running']
         if working:
@@ -806,6 +919,7 @@ class Island:
         end = max(0.0, total - h)
         if self.follow:
             self.scroll.t = end
+            self.has_new_below = False
             if getattr(self, 'jump', False):
                 self.scroll.snap(end)
                 self.jump = False
@@ -818,7 +932,10 @@ class Island:
             self.label(cr, self.msg_error or '还没有消息', 13, x + w / 2, y + h / 2 - 10, (*THEME.text, .7), align=.5)
         first = self.text_at and now - self.text_at < .3
         off = y - self.scroll.x
-        for i, (mid, mine, lay, tw, bh, at) in enumerate(rows):
+        ptr = self.pointer
+        in_view = ptr is not None and x - 4 <= ptr[0] <= x + w + 4 and y <= ptr[1] <= y + h
+        copy_overlay = None
+        for i, (mid, mine, raw_text, lay, tw, bh, at) in enumerate(rows):
             if mid not in self.seen and self.text_at:
                 late = i - (len(rows) - 6)
                 self.seen[mid] = now + late * .045 if first and late >= 0 else now - 9 if first else now
@@ -828,6 +945,25 @@ class Island:
                 continue
             bw = tw + 24
             bx = x + w - bw if mine else x
+            self._msg_texts[mid] = raw_text
+            vis_top = max(y, top)
+            vis_bot = min(y + h, top + bh)
+            if vis_bot > vis_top + 2 and mid != 'sending':
+                self.zones.append(('msg:' + mid, bx, vis_top, bw, vis_bot - vis_top))
+                copied = self._copied_id == mid and now < self._copied_until
+                lbl = '已复制 ✓' if copied else '复制'
+                clay = gfx.text_layout(lbl, 10.5, True)
+                ctw, cth = gfx.text_size(clay)
+                cw, ch = ctw + 14, 22.0
+                if not mine:
+                    cx = bx + bw + 6 if bx + bw + 6 + cw <= x + w else bx + bw - cw - 6
+                else:
+                    cx = bx - cw - 6 if bx - cw - 6 >= x else bx + 6
+                cy = clamp(top + 5, y + 3, max(y + 3, y + h - ch - 3))
+                hx0, hx1 = min(bx, cx) - 4, max(bx + bw, cx + cw) + 4
+                hot_msg = in_view and hx0 <= ptr[0] <= hx1 and vis_top <= ptr[1] <= vis_bot
+                if hot_msg or (copied and copy_overlay is None):
+                    copy_overlay = (mid, cx, cy, cw, ch, clay, ctw, cth, copied)
             fill = (*THEME.accent, 1) if mine else gfx.two((.20, .20, .22, .96), (1, 1, 1, .86))
             gfx.fade_begin(cr, p * (.7 if mid == 'sending' else 1))
             rrect(cr, bx, top, bw, bh, 15)
@@ -835,6 +971,24 @@ class Island:
             cairo.Context.fill(cr)
             gfx.draw_layout_raw(cr, lay, bx + 12, top + 10, (1, 1, 1, 1) if mine else gfx.two((1, 1, 1, 1), (*INK, 1)))
             gfx.fade_end(cr, p * (.7 if mid == 'sending' else 1))
+        if copy_overlay is not None:
+            mid, cx, cy, cw, ch, clay, ctw, cth, copied = copy_overlay
+            hot_c = self.zone('copy:' + mid, cx, cy, cw, ch)
+            rrect(cr, cx, cy, cw, ch, 11)
+            if copied:
+                cairo.Context.set_source_rgba(cr, *THEME.accent, .96)
+                c_ink = (1, 1, 1, 1)
+            else:
+                cairo.Context.set_source_rgba(cr, *gfx.two((.30, .30, .34, .96) if hot_c else (.22, .22, .26, .92),
+                                                           (1, 1, 1, .98) if hot_c else (.96, .96, .98, .92)))
+                c_ink = gfx.two((1, 1, 1, .96), (*INK, .92))
+            cairo.Context.fill(cr)
+            if not copied:
+                rrect(cr, cx, cy, cw, ch, 11)
+                cr.set_line_width(1.0)
+                cairo.Context.set_source_rgba(cr, *gfx.two((1, 1, 1, .16), (0, 0, 0, .10)))
+                cairo.Context.stroke(cr)
+            gfx.draw_layout_raw(cr, clay, cx + (cw - ctw) / 2, cy + (ch - cth) / 2, c_ink)
         if working:
             dy = off + total - 16
             for k in range(3):
@@ -843,6 +997,29 @@ class Island:
                 cairo.Context.set_source_rgba(cr, *THEME.accent, .45 + .5 * b)
                 cairo.Context.fill(cr)
             self.label(cr, '%s 正在工作…' % M.clean(a['name'], 16), 11, x + 42, dy - 9, (*THEME.text, .8))
+        # Floating "scroll to bottom / new reply" pill when user scrolled up
+        if not self.follow and end > 12:
+            plbl = '↓ 有新回复' if self.has_new_below else '↓ 回到底部'
+            play = gfx.text_layout(plbl, 11, True)
+            ptw, pth = gfx.text_size(play)
+            pw_, ph_ = ptw + 20, 26.0
+            px_, py_ = x + w - pw_ - 8, y + h - ph_ - 8
+            phot = self.zone('scroll_bottom', px_, py_, pw_, ph_)
+            rrect(cr, px_, py_, pw_, ph_, 13)
+            if self.has_new_below:
+                cairo.Context.set_source_rgba(cr, *THEME.accent, 1.0 if phot else .94)
+                pink = (1, 1, 1, 1)
+            else:
+                cairo.Context.set_source_rgba(cr, *gfx.two((.28, .28, .32, .96) if phot else (.22, .22, .26, .92),
+                                                           (1, 1, 1, .98) if phot else (.97, .97, .99, .92)))
+                pink = gfx.two((1, 1, 1, .96), (*INK, .92))
+            cairo.Context.fill(cr)
+            if not self.has_new_below:
+                rrect(cr, px_, py_, pw_, ph_, 13)
+                cr.set_line_width(1.0)
+                cairo.Context.set_source_rgba(cr, *gfx.two((1, 1, 1, .18), (0, 0, 0, .12)))
+                cairo.Context.stroke(cr)
+            gfx.draw_layout_raw(cr, play, px_ + 10, py_ + (ph_ - pth) / 2, pink)
         cr.restore()
         if total > h + 1:                               # where we are in the chat
             bar = max(24.0, h * h / total)

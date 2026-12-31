@@ -60,8 +60,9 @@ def _write_icon(n, item_icon):
 
 
 class Item:
-    def __init__(self, n, pills=True):
+    def __init__(self, n, pills=True, icon=None):
         self.with_pills = pills
+        self.with_icon = pills if icon is None else icon
         self.n = n
         self.born = time.monotonic()
         self.total = n.seconds()
@@ -71,7 +72,7 @@ class Item:
     def build(self):
         n = self.n
         tw = CARD_W - 36
-        self.l_app = gfx.make_layout(n.app or '通知', 11, True, width=tw - 70, lines=1)
+        self.l_app = gfx.make_layout(n.app or '通知', 11, True, width=tw - 92, lines=1)
         self.l_sum = gfx.make_layout(n.summary or '（无标题）', 14.5, True, width=tw, lines=2)
         y = 38 + gfx.text_size(self.l_sum)[1] - 18
         self.sum_y = 36
@@ -99,7 +100,7 @@ class Item:
         self.h = y + 18
         self.default_action = any(k == 'default' for k, _ in n.actions)
         self.icon = None
-        if not self.with_pills:
+        if not self.with_icon:
             return          # stack cards draw no icon
         if n.image is not None:
             self.icon = gfx.pixbuf_surface(n.image, 64)

@@ -371,7 +371,7 @@ class Next(Wordy, Agenda):
 
 
 class Song(Wordy, Media):
-    canvas = 'media_canvas.py'                             # the media island steers the players through it
+    canvas = None
     says = ('song',)
 
     def prepare(self):
@@ -395,6 +395,12 @@ class Song(Wordy, Media):
     def show(self, snap, x, y, h):
         self.line.draw(snap, self.bar, x, y + h / 2 + 7.5, self.lit.x)
         self.underline(snap, x, h)
+
+    def click(self, button, x, y):
+        if button == 1:
+            self.command('toggle')
+        elif button in (2, 3):
+            self.news.media_action('Next' if button == 2 else 'PlayPause')
 
     def tooltip(self):
         s = self.news.song
@@ -575,8 +581,8 @@ class Notices(Wordy, Bell):
 
 class Signs(Wordy, Status):
     """Wi-Fi and volume; Bluetooth while something is connected."""
-    canvas = 'capsule_canvas.py'                           # the status island reads what it finds out
-    says = ('volume',)
+    canvas = None
+    says = ('volume', 'net')
 
     def prepare(self):
         self.bars, self.blue, self.known = 3, Spring(0, 16, .9), False
@@ -586,6 +592,10 @@ class Signs(Wordy, Status):
         return self.blue, self.level, self.quiet
 
     def renew(self):
+        bars, bt_on = self.news.net()
+        blue = bool(bt_on and self.news.bt_names)
+        if (bars, float(blue)) != (self.bars, self.blue.t):
+            self.bars, self.blue.t = bars, float(blue)
         self.level.t, self.quiet.t = round(self.news.volume * 100), 1.0 if self.news.muted else 0.0
         if not self.known and self.news.heard:
             self.known = True
@@ -596,7 +606,8 @@ class Signs(Wordy, Status):
         due = now >= self.next_check
         super().tick(now)
         if due:
-            bars, blue = self.news.net()
+            bars, bt_on = self.news.net()
+            blue = bool(bt_on and self.news.bt_names)
             if (bars, float(blue)) != (self.bars, self.blue.t):
                 self.bars, self.blue.t = bars, float(blue)
                 self.move_on()
@@ -647,9 +658,12 @@ class Signs(Wordy, Status):
             self.heard('volume')
 
     def tooltip(self):
-        tip = str(read_json(vol(self.path / self.status_file)).get('tooltip') or '').split('\n')
-        row = {'bluetooth': 0, 'wifi': 1, 'volume': 2}.get(self.over, 1)
-        return (tip[row] if len(tip) > row else '') + ('\n滚轮调节 · 点击打开面板 · 中键静音' if self.over == 'volume' else '\n点击打开面板')
+        if self.over == 'volume':
+            v = '已静音' if self.news.muted else ('音量 %d%%' % round(self.news.volume * 100))
+            return v + '\n滚轮调节 · 点击打开面板 · 中键静音'
+        if self.over == 'bluetooth':
+            return ('蓝牙：已开启' if self.blue.t else '蓝牙：未连接') + '\n点击打开面板'
+        return ('Wi‑Fi：已连接' if self.bars is not None else 'Wi‑Fi：未连接') + '\n点击打开面板'
 
 
 class Charge(Battery):

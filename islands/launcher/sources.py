@@ -25,7 +25,7 @@ import pinyin
 import store
 
 ROOT = Path(__file__).resolve().parents[2]
-MODES = [('>', '全部应用'), ('.', '文件'), (';', '剪贴板'), ('@', '窗口'), ('!', '书签历史'), ('=', '计算'), (':', '表情'), ('/', '操作'), ('?', '搜网页'), ('$', '命令')]
+MODES = [('>', '全部应用'), ('.', '文件'), (';', '剪贴板'), ('@', '窗口'), ('!', '书签'), ('=', '计算'), (':', '表情'), ('/', '操作'), ('?', '搜网页'), ('$', '命令')]
 ENGINES = dict(google='https://www.google.com/search?q=', bing='https://www.bing.com/search?q=', baidu='https://www.baidu.com/s?wd=',
                duckduckgo='https://duckduckgo.com/?q=', bilibili='https://search.bilibili.com/all?keyword=')
 ENGINE_NAMES = dict(google='Google', bing='必应', baidu='百度', duckduckgo='DuckDuckGo', bilibili='哔哩哔哩')
@@ -211,7 +211,7 @@ class Sources:
         self.browser = browser.BrowserIndex()
         self.load()
         if kit.option('launcher.show_browser', True):
-            self.browser.refresh_async()
+            self.browser.refresh_async(include_history=kit.option('launcher.show_browser_history', False))
 
     def load(self):
         out, names = [], set()
@@ -252,7 +252,7 @@ class Sources:
         self.use = store.usage()
         self.look_at_windows()
         if kit.option('launcher.show_browser', True):
-            self.browser.refresh_async()
+            self.browser.refresh_async(include_history=kit.option('launcher.show_browser_history', False))
 
     def look_at_windows(self):
         """In a thread: niri answers between two pictures, which is too slow to ask for every letter."""
@@ -385,10 +385,11 @@ class Sources:
                    data=full)
 
     def browser_sites(self, text, most=4, all_mode=False):
-        rows = self.browser.query(text, most=most, all_mode=all_mode)
+        include_history = bool(kit.option('launcher.show_browser_history', False))
+        rows = self.browser.query(text, most=most, all_mode=all_mode, include_history=include_history)
         out = []
         for s, e in rows:
-            sub = ('书签 · ' if e.bookmark else '') + e.display
+            sub = ('书签 · ' if (include_history and e.bookmark) else '') + e.display
             icon = 'starred-symbolic' if e.bookmark else 'web-browser-symbolic'
             out.append((s, Hit('site', 'site:' + e.key, e.title, sub, icon,
                                lambda u=e.url: start(['xdg-open', u]), '访问',
@@ -441,7 +442,7 @@ class Sources:
         if mode in '/、':
             return [h for _s, h in self.actions(text)] + [h for _s, h in self.settings(text)] if text else [h for _s, h in self.actions('')], None
         if mode in '!！':
-            self.browser.refresh_async()
+            self.browser.refresh_async(include_history=kit.option('launcher.show_browser_history', False))
             direct = self.url_hit(text) if text else None
             sites = [h for _s, h in self.browser_sites(text, most=24, all_mode=True)]
             return ([direct] if direct else []) + sites, None

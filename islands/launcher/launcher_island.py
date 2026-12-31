@@ -35,7 +35,7 @@ W, PAD, TOP, R = 640.0, 44, 40.0, 26.0          # the pane, the room around it f
 FIELD, ROW, HEAD, LIST = 58.0, 46.0, 26.0, 420.0
 WIN_W, WIN_H = int(W + 2 * PAD), int(TOP + FIELD + LIST + 60 + PAD)
 SMALL = (W * .80, 44.0)                         # what it grows from
-TITLES = dict(app='应用', do='操作', setting='设置', window='窗口', file='文件', web='网页', url='网址', site='书签与历史', sum='计算')
+TITLES = dict(app='应用', do='操作', setting='设置', window='窗口', file='文件', web='网页', url='网址', site='书签', sum='计算')
 LETTERS = {'；': ';', '。': '.', '：': ':', '、': '/', '？': '?', '￥': '$', '》': '>', '！': '!'}   # typed with a Chinese keyboard
 NAMES = dict(MODES)
 
@@ -377,7 +377,8 @@ class Launcher:
                 r = Row(h)
             r.hit = h
             if self.look == 'list':
-                kind = '最佳匹配' if not rows and h.kind != 'sum' else TITLES.get(h.kind, '')
+                site_title = '书签与历史' if kit.option('launcher.show_browser_history', False) else '书签'
+                kind = '最佳匹配' if not rows and h.kind != 'sum' else (site_title if h.kind == 'site' else TITLES.get(h.kind, ''))
                 if not self.mode() and kind != section and len(hits) > 1:
                     heads.append((kind, y))
                     y += HEAD
@@ -411,13 +412,14 @@ class Launcher:
         if self.rows or not self.text or self.asking:
             return ''
         m, rest = self.mode(), self.text[1:].strip()
+        hist = kit.option('launcher.show_browser_history', False)
         if m and not rest:
             return {'?': '输入关键词搜网页，也可用 gh / bili / zh / bd / arch + 空格站内搜',
-                    '!': '还没有读取到浏览器书签或访问记录',
+                    '!': '还没有读取到浏览器书签或访问记录' if hist else '还没有读取到浏览器书签',
                     '$': '输入一条命令，回车运行，Ctrl+回车在终端里运行',
                     '=': '例如 1200*0.85，10 km to mi，100 usd to cny',
                     ';': '还没有复制过文字'}.get(m, '什么也没有')
-        return {'=': '算不出来', ';': '没有复制过这样的文字', '.': '没有找到这样的文件', '@': '没有这样的窗口', '!': '没有匹配的书签或历史记录', ':': '没有找到，换个词试试'}.get(m, '没有找到')
+        return {'=': '算不出来', ';': '没有复制过这样的文字', '.': '没有找到这样的文件', '@': '没有这样的窗口', '!': '没有匹配的书签或历史记录' if hist else '没有匹配的书签', ':': '没有找到，换个词试试'}.get(m, '没有找到')
 
     def body(self):
         """(height of the list as it is shown, height of the whole pane)."""

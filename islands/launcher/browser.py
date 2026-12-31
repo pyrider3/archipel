@@ -258,9 +258,10 @@ class BrowserIndex:
         self._entries = []
         self._checked_at = 0.0
         self._sig = None
+        self._include_history = False
         self._loading = False
 
-    def _discover_files(self):
+    def _discover_files(self, include_history=False):
         home = Path.home()
         chromium_roots = (
             ('Chrome', home / '.config/google-chrome'),
@@ -280,9 +281,10 @@ class BrowserIndex:
                 bm = d / 'Bookmarks'
                 if bm.is_file():
                     bm_files.append((label, bm))
-                hi = d / 'History'
-                if hi.is_file():
-                    hist_files.append((label, hi))
+                if include_history:
+                    hi = d / 'History'
+                    if hi.is_file():
+                        hist_files.append((label, hi))
         for label, root in (('Zen', home / '.config/zen'), ('Zen', home / '.zen'), ('Firefox', home / '.mozilla/firefox')):
             if not root.is_dir():
                 continue
@@ -291,8 +293,8 @@ class BrowserIndex:
                     moz_files.append((label, p))
         return bm_files, hist_files, moz_files
 
-    def _signature(self, bm_files, hist_files, moz_files):
-        sig = []
+    def _signature(self, bm_files, hist_files, moz_files, include_history=False):
+        sig = [('include_history', bool(include_history))]
         for _, p in (*bm_files, *hist_files, *moz_files):
             try:
                 st = p.stat()
@@ -301,23 +303,28 @@ class BrowserIndex:
                 pass
         return tuple(sig)
 
-    def refresh_async(self, force=False):
+    def refresh_async(self, force=False, include_history=False):
+        include_history = bool(include_history)
         now = time.monotonic()
-        if not force and (self._loading or now - self._checked_at < self.REFRESH_GAP):
+        mode_changed = include_history != self._include_history
+        if not force and not mode_changed and (self._loading or now - self._checked_at < self.REFRESH_GAP):
+            return
+        if self._loading and not mode_changed:
             return
         self._loading = True
 
         def work():
             try:
-                bm_files, hist_files, moz_files = self._discover_files()
-                sig = self._signature(bm_files, hist_files, moz_files)
-                if not force and sig == self._sig and self._entries:
+                bm_files, hist_files, moz_files = self._discover_files(include_history=include_history)
+                sig = self._signature(bm_files, hist_files, moz_files, include_history=include_history)
+                if not force and not mode_changed and sig == self._sig and self._entries:
                     self._checked_at = time.monotonic()
                     return
                 merged = {}
                 self._read_chromium_bookmarks(bm_files, merged)
-                self._read_chromium_history(hist_files, merged)
-                self._read_mozilla(moz_files, merged)
+                if include_history:
+                    self._read_chromium_history(hist_files, merged)
+                self._read_mozilla(moz_files, merged, include_history=include_history)
                 entries = sorted(
                     merged.values(),
                     key=lambda e: (1 if e.bookmark else 0, e.visits, e.last_seen),
@@ -326,6 +333,7 @@ class BrowserIndex:
                 with self._lock:
                     self._entries = entries
                     self._sig = sig
+                    self._include_history = include_history
                     self._checked_at = time.monotonic()
             except Exception:
                 pass
@@ -398,7 +406,7 @@ class BrowserIndex:
             except (OSError, sqlite3.Error):
                 pass
 
-    def _read_mozilla(self, moz_files, merged):
+    def _read_mozilla(self, moz_files, merged, include_history=False):
         for label, path in moz_files:
             try:
                 with tempfile.TemporaryDirectory(prefix='archipel-moz-') as td:
@@ -423,7 +431,7 @@ class BrowserIndex:
                             "FROM moz_places WHERE hidden = 0 AND visit_count > 0 AND (url LIKE 'https://%' OR url LIKE 'http://%') "
                             "ORDER BY frecency DESC, last_visit_date DESC LIMIT ?",
                             (self.MAX_HISTORY // 2,),
-                        ).fetchall()
+                        ).fetchall() if include_history else ()
                     finally:
                         con.close()
                 for url, title, visits, lvd in bms:
@@ -433,10 +441,12 @@ class BrowserIndex:
             except (OSError, sqlite3.Error):
                 pass
 
-    def query(self, text, most=5, all_mode=False):
+    def query(self, text, most=5, all_mode=False, include_history=False):
         """Return `[(score, entry)]` matching `text` (or top sites when `all_mode` and empty `text`)."""
         with self._lock:
             entries = self._entries
+        if not include_history:
+            entries = [e for e in entries if e.bookmark]
         if not entries:
             return []
         q = (text or '').strip().lower()

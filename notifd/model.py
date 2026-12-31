@@ -28,6 +28,44 @@ def notif_prefs():
     return _prefs_cache['data']
 
 
+def is_app_muted(app, desktop=''):
+    muted = notif_prefs().get('muted_apps') or []
+    app_low = ((app or '') + ' ' + (desktop or '')).strip().lower()
+    if not app_low:
+        return False
+    return any(isinstance(m, str) and m.strip() and m.strip().lower() in app_low for m in muted)
+
+
+def toggle_muted_app(app_name):
+    """Toggle `app_name` in notifications.muted_apps inside settings.json. Returns True if now muted."""
+    key = (app_name or '').strip()
+    if not key:
+        return False
+    try:
+        data = json.loads(SETTINGS_FILE.read_text()) if SETTINGS_FILE.is_file() else {}
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, ValueError):
+        data = {}
+    noti = data.get('notifications')
+    if not isinstance(noti, dict):
+        noti = {}
+    cur = [str(x).strip() for x in (noti.get('muted_apps') or []) if isinstance(x, str) and x.strip()]
+    low = key.lower()
+    kept = [x for x in cur if x.lower() != low and x.lower() not in low]
+    now_muted = len(kept) == len(cur)
+    if now_muted:
+        kept.append(key)
+    noti['muted_apps'] = kept
+    data['notifications'] = noti
+    try:
+        write_json(SETTINGS_FILE, data)
+        _prefs_cache['mt'] = None
+    except OSError:
+        pass
+    return now_muted
+
+
 class Notif:
     __slots__ = ('id', 'app', 'summary', 'body', 'icon', 'image', 'actions', 'urgency',
                  'timeout', 'ts', 'category', 'resident', 'transient', 'desktop')

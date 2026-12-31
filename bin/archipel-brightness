@@ -1,15 +1,27 @@
 #!/bin/sh
-# archipel-brightness up|down [percent]: the built-in screen, through logind (no root needed). Small, because a held key runs
-# it many times a second.
+# archipel-brightness up|down|set [percent]: built-in backlight with smooth ease-out via bar ctl.sock,
+# falling back directly to logind SetBrightness if the bar is not running. Allows 0% minimum.
+run="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+sock="$run/archipel/ctl.sock"
+case "$1" in
+    up|down|set) ;;
+    *) echo "archipel-brightness up|down|set [percent]" >&2; exit 2 ;;
+esac
+pct="${2:-1}"
+if [ -S "$sock" ] && command -v socat >/dev/null 2>&1; then
+    if printf 'light %s %s\n' "$1" "$pct" | socat -T 0.5 - "UNIX-CONNECT:$sock" 2>/dev/null | grep -q '"ok": true'; then
+        exit 0
+    fi
+fi
 for d in /sys/class/backlight/intel_backlight /sys/class/backlight/amdgpu_bl* /sys/class/backlight/*; do [ -r "$d/max_brightness" ] && break; done
 read -r now < "$d/brightness" && read -r max < "$d/max_brightness" || exit 1
-step=$(( max * ${2:-1} / 100 )); [ "$step" -ge 1 ] || step=1
+step=$(( max * pct / 100 )); [ "$step" -ge 1 ] || step=1
 case "$1" in
     up) new=$(( now + step )) ;;
     down) new=$(( now - step )) ;;
-    *) echo "archipel-brightness up|down [percent]" >&2; exit 2 ;;
+    set) new=$(( max * pct / 100 )) ;;
 esac
 [ "$new" -ge 0 ] || new=0
 [ "$new" -le "$max" ] || new=$max
-printf "%s %s\n" "$new" "$max" > "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/archipel/brightness" 2>/dev/null      # for the pop-up
+printf "%s %s\n" "$new" "$max" > "$run/archipel/brightness" 2>/dev/null      # for the pop-up
 exec busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session SetBrightness ssu backlight "${d##*/}" "$new"

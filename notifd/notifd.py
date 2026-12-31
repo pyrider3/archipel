@@ -39,7 +39,7 @@ import desk_sounds  # noqa: E402
 import gfx  # noqa: E402
 import model  # noqa: E402
 from model import CRITICAL, LOW, NORMAL, Notif  # noqa: E402
-from live import framed  # noqa: E402
+from live import framed, niri  # noqa: E402
 from toasts import ToastLayer  # noqa: E402
 
 THEME_FILE = model.STATE_DIR / 'theme.json'
@@ -259,15 +259,16 @@ class Manager:
             self._island_feed(nid, str(summary), str(body), icon)     # the ruler island announces it
             self.write_state()
             return nid
-        # Check per-app mute list (case-insensitive substring match)
-        muted = model.notif_prefs().get('muted_apps') or []
-        app_low = (app + ' ' + str(hints.get('desktop-entry', ''))).lower()
-        is_muted = any(isinstance(m, str) and m.strip() and m.strip().lower() in app_low for m in muted)
+        # Check per-app mute list & optional fullscreen auto-quiet
+        is_muted = model.is_app_muted(app, str(hints.get('desktop-entry', '')))
+        fs_quiet = False
+        if not is_muted and not self.dnd and urgency < CRITICAL and model.notif_prefs().get('quiet_fullscreen'):
+            fs_quiet = self._is_fullscreen()
         self.unread += 1
         if self.center is not None and self.center.is_open:
             self.center.refresh(new_id=nid)
             self.unread = 0
-        elif (self.dnd or is_muted) and urgency < CRITICAL:
+        elif (self.dnd or is_muted or fs_quiet) and urgency < CRITICAL:
             pass
         else:
             self.presenter.show(n)
@@ -275,6 +276,26 @@ class Manager:
                 self.play_sound(urgency)
         self.write_state()
         return nid
+
+    @staticmethod
+    def _is_fullscreen():
+        try:
+            w = niri('FocusedWindow') or {}
+            out = niri('FocusedOutput') or {}
+            if not w or not out:
+                return False
+            wh = float((w.get('layout') or {}).get('window_size', [0, 0])[1])
+            oh = float((out.get('logical') or {}).get('height', 0))
+            return oh > 0 and wh >= oh - 1.0
+        except Exception:
+            return False
+
+    def toggle_mute_app(self, app_name):
+        now_muted = model.toggle_muted_app(app_name)
+        if self.center is not None:
+            self.center.refresh()
+        self._refresh_stack()
+        return now_muted
 
     def play_sound(self, urgency):
         """Low: silent. Normal: the chosen soft sound. Critical: a more insistent one. (DND never reaches here

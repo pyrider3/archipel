@@ -12,6 +12,7 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 from gi.repository import Gtk4LayerShell as LS  # noqa: E402
 
 import gfx  # noqa: E402
+import model  # noqa: E402
 from live import through  # noqa: E402
 from gfx import THEME, Spring, clamp, mix, rrect  # noqa: E402
 from model import CRITICAL  # noqa: E402
@@ -47,12 +48,12 @@ class Card:
 
     def build(self):
         n = self.n
-        sig = (n.summary, n.body, n.app)
+        sig = (n.summary, n.body, n.app, tuple(n.actions))
         if sig == self.sig:
             return
         self.sig = sig
         tw = CARD_W - 12 - 36 - 12 - 12
-        self.l_app = gfx.make_layout(n.app or '通知', 11, True, width=tw - 80, lines=1)
+        self.l_app = gfx.make_layout(n.app or '通知', 11, True, width=tw - 104, lines=1)
         self.l_sum = gfx.make_layout(n.summary or '（无标题）', 13.5, True, width=tw, lines=2)
         y = 12 + 16
         self.sum_y = y
@@ -63,6 +64,20 @@ class Card:
             y += 2
             self.body_y = y
             y += gfx.text_size(self.l_body)[1]
+        self.pills = []
+        acts = [(k, l) for k, l in n.actions if k != 'default'][:3]
+        if acts:
+            y += 10
+            px = 12 + 36 + 12
+            for k, label in acts:
+                lay = gfx.make_layout(label, 11.5, True, lines=1)
+                w = gfx.text_size(lay)[0] + 24
+                if px + w > CARD_W - 12:
+                    break
+                self.pills.append(dict(key=k, lay=lay, x=px, y=y, w=w, h=26))
+                px += w + 8
+            y += 26
+        self.default_action = any(k == 'default' for k, _ in n.actions)
         self.h = max(60, y + 12)
         self.icon_surf = gfx.app_icon_surface(n, 24)
 
@@ -508,13 +523,48 @@ class Center:
             cr.restore()
             tx = cx + 12 + 36 + 12
             gfx.draw_layout(cr, c.l_app, tx, cy + 12, (*th.text, .55))
+            muted = model.is_app_muted(n.app, n.desktop)
+            if muted:
+                aw = gfx.text_size(c.l_app)[0]
+                mlay = gfx.text_layout('已静音', 10, True)
+                mw, mh = gfx.text_size(mlay)
+                mx = tx + aw + 6
+                if mx + mw + 10 < cx + CARD_W - 64:
+                    rrect(cr, mx, cy + 11, mw + 10, 15, 7.5)
+                    cr.set_source_rgba(*th.accent, .22)
+                    cr.fill()
+                    gfx.draw_layout(cr, mlay, mx + 5, cy + 11 + (15 - mh) / 2, (*th.accent, .95))
             ago = gfx.text_layout(gfx.ago(n.ts), 11)
             aw, _ = gfx.text_size(ago)
             gfx.draw_layout(cr, ago, cx + CARD_W - 12 - aw, cy + 12, (*th.text, .45 * (1 - hv)))
             gfx.draw_layout(cr, c.l_sum, tx, cy + c.sum_y, (*th.text, .97))
             if c.l_body is not None:
                 gfx.draw_layout(cr, c.l_body, tx, cy + c.body_y, (*th.text, .70))
+            if c.pills:
+                px_pt, py_pt = self.pointer or (-999, -999)
+                for p in c.pills:
+                    rx, ry, rw, rh = cx + p['x'], cy + p['y'], p['w'], p['h']
+                    hot_p = rx <= px_pt <= rx + rw and ry <= py_pt <= ry + rh
+                    rrect(cr, rx, ry, rw, rh, rh / 2)
+                    cr.set_source_rgba(*th.accent, .34 if hot_p else .20)
+                    cr.fill()
+                    gfx.draw_layout(cr, p['lay'], rx + 12, ry + (rh - gfx.text_size(p['lay'])[1]) / 2, (*th.accent, 1))
             if hv > .02:
+                if n.app or n.desktop:
+                    mx, my = cx + CARD_W - 48, cy + 22
+                    cr.arc(mx, my, 10, 0, gfx.TAU)
+                    cr.set_source_rgba(*(th.accent if muted else th.text), (.28 if muted else .14) * hv)
+                    cr.fill()
+                    cr.save()
+                    cr.translate(mx, my)
+                    cr.set_source_rgba(*(th.accent if muted else th.text), (.95 if muted else .85) * hv)
+                    cr.set_line_width(1.3)
+                    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+                    cr.move_to(-3.5, 2.2); cr.curve_to(-2.6, 1.6, -2.2, 0, -2.2, -1.3)
+                    cr.curve_to(-2.2, -3.7, 2.2, -3.7, 2.2, -1.3); cr.curve_to(2.2, 0, 2.6, 1.6, 3.5, 2.2)
+                    cr.close_path(); cr.stroke()
+                    cr.move_to(-4.1, -3.9); cr.line_to(4.1, 3.9); cr.stroke()
+                    cr.restore()
                 bx, by = cx + CARD_W - 22, cy + 22
                 cr.arc(bx, by, 10, 0, gfx.TAU)
                 cr.set_source_rgba(*th.text, .14 * hv)
@@ -652,7 +702,18 @@ class Center:
                     c.x.t = 0
             else:
                 bx, by = rect[0] + CARD_W - 22, rect[1] + 22
-                if (p['x'] - bx) ** 2 + (p['y'] - by) ** 2 <= 14 ** 2:
+                mx, my = rect[0] + CARD_W - 48, rect[1] + 22
+                hit_pill = next((pl for pl in c.pills if rect[0] + pl['x'] <= p['x'] <= rect[0] + pl['x'] + pl['w']
+                                 and rect[1] + pl['y'] <= p['y'] <= rect[1] + pl['y'] + pl['h']), None)
+                if hit_pill is not None:
+                    self.mgr.invoke_action(c.n.id, hit_pill['key'])
+                    self.dismiss(c)
+                elif (c.n.app or c.n.desktop) and (p['x'] - mx) ** 2 + (p['y'] - my) ** 2 <= 13 ** 2:
+                    self.mgr.toggle_mute_app(c.n.app or c.n.desktop)
+                elif (p['x'] - bx) ** 2 + (p['y'] - by) ** 2 <= 14 ** 2:
+                    self.dismiss(c)
+                elif c.default_action:
+                    self.mgr.invoke_action(c.n.id, 'default')
                     self.dismiss(c)
         elif kind == 'dnd':
             self.mgr.toggle_dnd()

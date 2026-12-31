@@ -1,4 +1,5 @@
 """Pages for the settings island (declarative: rows read current values and apply changes through backend)."""
+import json
 import os
 import re
 import subprocess
@@ -48,32 +49,90 @@ def styled(*names):
 
 def page_notifications(app):
     get, set_ = P('local/notifd-bell')
+    muted_grp = Group()
+    recent_grp = Group()
+
+    def _muted_list():
+        arr = B.ncfg_get('notifications.muted_apps', [])
+        return [str(x).strip() for x in arr if isinstance(x, str) and x.strip()] if isinstance(arr, list) else []
+
+    def _save_muted(items):
+        ok = B.ncfg_set('notifications.muted_apps', items)
+        GLib.idle_add(_rebuild_mute)
+        return ok
 
     def muted_get():
-        arr = B.ncfg_get('notifications.muted_apps', [])
-        return ', '.join(str(x) for x in arr) if isinstance(arr, list) else ''
+        return ', '.join(_muted_list())
 
     def muted_set(v):
         items = [x.strip() for x in re.split(r'[,，\n]+', v or '') if x.strip()]
-        return B.ncfg_set('notifications.muted_apps', items)
+        return _save_muted(items)
+
+    def _recent_apps():
+        try:
+            raw = json.loads((Path.home() / '.local/state/notifd/history.json').read_text())
+        except (OSError, ValueError):
+            raw = []
+        seen = []
+        for it in reversed(raw if isinstance(raw, list) else []):
+            name = str((it or {}).get('app') or (it or {}).get('desktop') or '').strip()
+            if name and name not in seen:
+                seen.append(name)
+            if len(seen) >= 8:
+                break
+        return seen
+
+    def _unmute(name):
+        items = [x for x in _muted_list() if x.lower() != name.lower()]
+        _save_muted(items)
+        app.toast('已恢复「%s」的通知提醒' % name)
+
+    def _mute(name):
+        items = _muted_list()
+        if not any(x.lower() == name.lower() for x in items):
+            items.append(name)
+            _save_muted(items)
+            app.toast('已静音「%s」的通知气泡' % name)
+
+    def _rebuild_mute():
+        cur = _muted_list()
+        cur_low = {x.lower() for x in cur}
+        if cur:
+            muted_grp.rows = [Item(x, '已静音：不弹气泡、不响声，仅记入通知历史', None,
+                                   [('恢复提醒', lambda n=x: _unmute(n), False)]) for x in cur]
+        else:
+            muted_grp.rows = [Info('当前没有被静音的应用。也可以直接在通知卡片右上角点铃铛图标一键静音。', 44)]
+        rec = [x for x in _recent_apps() if x.lower() not in cur_low]
+        recent_grp.rows = [Item(x, '最近发过通知的应用', None, [('静音', lambda n=x: _mute(n), False)]) for x in rec[:6]]
+        muted_text.sync()
+        app.request_draw()
 
     def send_test():
-        B.run(['notify-send', '-a', '桌面设置', '测试通知', '位置、宽度与停留时长设置已生效'])
+        B.run(['notify-send', '-a', '桌面设置', '-A', 'ok=知道了', '-A', 'open=测试动作',
+               '测试通知', '位置、宽度、动作按钮与停留时长设置已生效'])
         app.toast('已发送测试通知')
+
+    muted_text = Text('手动添加 / 编辑静音列表', '应用名或 desktop id，用逗号隔开，如 firefox, slack', muted_get, muted_set, '留空不屏蔽')
+    _rebuild_mute()
 
     is_toast = lambda: get('style', 'card') in ('card', 'frost')
     return Page('通知',
-        Section('样式', '新通知和历史通知的外观与出场方式'),
+        Section('样式', '新通知和历史通知的外观与出场方式；悬停卡片右上角可一键静音该应用'),
         Group(Seg('通知样式', '切换立即生效', [('card', '深色卡片'), ('frost', '亮色磨砂'), ('island', '灵动岛'), ('capsule', '栏内胶囊'), ('bell', '铃铛摇出')],
                   lambda: get('style', 'card'), lambda v: set_('style', v), 'card'),
               Seg('通知材质', '可单独为通知开启通透液态或保持纯色', TE.STYLE_CHOICES,
                   lambda: TE.part_style_get('notif'), lambda v: TE.part_style_set('notif', v), 'auto'),
-              Button('发送测试通知', '预览当前通知样式、位置与音效', '测试', send_test)),
+              Button('发送测试通知', '预览当前通知样式、动作按钮、位置与音效', '测试', send_test)),
         Section('弹窗位置与尺寸', '仅「深色卡片」和「亮色磨砂」模式支持调整位置与卡片宽度').when(is_toast),
         Group(Choice('弹出位置', None, [('top-right', '右上角'), ('top-left', '左上角'), ('top-center', '顶部居中'), ('bottom-right', '右下角'), ('bottom-left', '左下角')],
                      *C('notifications.position', 'top-right'), 'top-right'),
               Step('卡片宽度', None, 260, 480, *C('notifications.width', 360), 360, step=10, suffix=' px'),
               Step('最多同时显示', None, 1, 10, *C('notifications.max_visible', 5), 5, suffix=' 条')).when(is_toast),
+        Section('隐私与智能免打扰', '全屏看视频/游戏或锁屏时减少打扰'),
+        Group(Switch('全屏应用时自动静默弹窗', '全屏时不弹气泡也不响声，静默收入通知中心（紧急通知除外）',
+                     *C('notifications.quiet_fullscreen', False), False),
+              Switch('锁屏时隐藏新消息计数', '字绘锁屏不再显示“锁屏后来了几条消息”',
+                     *C('notifications.lockscreen_hide_count', False), False)),
         Section('停留时长与历史', '按通知紧急程度分别控制自动消失时间'),
         Group(Step('低优先级停留', None, 2, 20, lambda: round(float(B.ncfg_get('notifications.timeout_low', 4.5))),
                    lambda v: B.ncfg_set('notifications.timeout_low', float(v)), 5, suffix=' 秒'),
@@ -83,12 +142,16 @@ def page_notifications(app):
                    lambda v: B.ncfg_set('notifications.timeout_critical', float(v)), 0, step=5, fmt=lambda v: '常驻' if v == 0 else '%d 秒' % v),
               Step('历史记录保留上限', None, 20, 500, *C('notifications.history_limit', 150), 150, step=10, suffix=' 条')),
         Section('按应用静音', '匹配到的应用不弹出气泡也不响（仍记入历史；紧急通知除外）'),
-        Group(Text('静音应用列表', '应用名或 desktop id，用逗号隔开，如 firefox, slack', muted_get, muted_set, '留空不屏蔽')),
+        muted_grp,
+        Section('最近发过通知的应用', '点一下即可一键静音').when(lambda: bool(recent_grp.rows)),
+        recent_grp.when(lambda: bool(recent_grp.rows)),
+        Group(muted_text),
         Section('声音', '低优先级通知不响；免打扰时只有紧急通知会响'),
         Group(Switch('通知提示音', None, lambda: get('sound', True), lambda v: set_('sound', v), True),
               *SP.sound_rows(('notify', 'urgent')),
               Seg('系统音效', '普通通知选“系统音效”时用哪一个', [('message', '轻快'), ('message2', '柔和'), ('bell', '铃声'), ('complete', '完成'), ('attention', '提醒')],
-                  lambda: get('sound_effect', 'message'), lambda v: set_('sound_effect', v), 'message')))
+                  lambda: get('sound_effect', 'message'), lambda v: set_('sound_effect', v), 'message')),
+        on_sync=_rebuild_mute)
 
 
 def page_clock(app):
@@ -847,6 +910,7 @@ def part_items(app, name, page):
         isle = [Group(Item('通知弹出的样式和声音', '在「浮岛与工具 → 通知」', None, [('去看看', lambda: app.go('noti'), False)], on_click=lambda: app.go('noti')))]
     elif name == 'status':
         show = [Switch(t, None, *o(k, True), True) for k, t in (('bluetooth', '蓝牙'), ('wifi', 'Wi-Fi'), ('volume', '音量'), ('brightness', '亮度'))] + [
+            Switch('隐私提示点（麦克风/摄像头/共享屏幕）', '应用调用麦克风、摄像头或共享屏幕时在顶栏显示彩色圆点', *o('privacy', True), True),
             Switch('一直写出音量数字', None, *o('number', False), False), Switch('调节时旁边出现长条', None, *o('bars', True), True)]
         isle = page_status(app)
     elif name == 'battery':
@@ -981,7 +1045,7 @@ def page_launcher(app):
         n = B.launcher_forget()
         app.toast('已清空 %d 条' % n if n is not None else '没能清空')
     return Page('启动器',
-        Section('启动器', '搜应用、网址、书签历史、窗口、文件、设置和操作；中文名可以用拼音或首字母，也能直接算数'),
+        Section('启动器', '搜应用、网址、书签、窗口、文件、设置和操作；中文名可以用拼音或首字母，也能直接算数'),
         Group(Switch('在后台等着', '关掉后第一次按快捷键要多等一会儿，也不再记录剪贴板', *c('launcher.enabled', True), True),
               Seg('启动器材质', '可单独为启动器开启通透液态、纯色或 Material', TE.STYLE_CHOICES,
                   lambda: TE.part_style_get('launcher'), lambda v: TE.part_style_set('launcher', v), 'auto'),
@@ -993,7 +1057,8 @@ def page_launcher(app):
               Text('自定义搜索引擎地址', '关键词拼在末尾，或用 %s 表示占位，如 https://kagi.com/search?q=%s', *c('launcher.custom_web_url', ''), 'https://…').when(lambda: B.ncfg_get('launcher.web', 'google') == 'custom')),
         Section('搜索源与条数', '按习惯开启或裁剪默认混合搜索的结果来源'),
         Group(Switch('直接访问网址与站内快搜', '输入 baidu.com、localhost:5173 直接访问；支持 gh / bili / zh / bd / arch / fy 等快捷站内搜', *c('launcher.show_url', True), True),
-              Switch('搜索浏览器书签与历史', '检索 Chrome / Firefox / Zen 的书签与常访记录，输入 ! 可专门浏览', *c('launcher.show_browser', True), True),
+              Switch('搜索浏览器书签', '检索 Chrome / Firefox / Zen 的收藏书签，输入 ! 可专门浏览', *c('launcher.show_browser', True), True),
+              Switch('同时包含浏览历史', '开启后也会检索浏览器近期常访记录（默认关闭以保护隐私）', *c('launcher.show_browser_history', False), False).when(lambda: B.ncfg_get('launcher.show_browser', True)),
               Switch('显示计算器与单位换算', '输入算式或 “100 usd to cny” 直接出结果', *c('launcher.show_calc', True), True),
               Switch('结果里包含已打开的窗口', '关掉后仍可用 @ 专门切窗口', *c('launcher.show_windows', True), True),
               Switch('末尾附加网页搜索项', None, *c('launcher.show_web', True), True),

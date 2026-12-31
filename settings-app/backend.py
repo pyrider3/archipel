@@ -1361,7 +1361,7 @@ def _drawn():
     face = own.get('face') or ncfg_get('bar.default.face', 'capsules')
     if face == 'capsules':
         return ()
-    return ('clock_canvas.py', 'bar_canvas.py', 'tray_canvas.py', 'bell_canvas.py', 'ruler.py') + (() if face == 'words' else ('strip_canvas.py',))
+    return ('clock_canvas.py', 'bar_canvas.py', 'tray_canvas.py', 'bell_canvas.py', 'ruler.py', 'capsule_canvas.py', 'media_canvas.py') + (() if face == 'words' else ('strip_canvas.py',))
 
 
 _HOSTED_SLOTS = {

@@ -171,6 +171,7 @@ class Bots:
         self.stamps, self.activity = {}, {}
         self.rows, self.roster, self.roster_stamp, self.good = [], None, None, 0
         self.transcripts, self.chats = {}, {}
+        self._chat_file_meta = (None, None)
         self.before, self.asked = None, (None, 0)
         self.receipts = dict(table(read_json(DATA / 'read-receipts.json')))
         self.snapshot = dict(agents=[], counts=dict(waiting=0, working=0, unread=0, idle=0, total=0, messages=0), mood='asleep',
@@ -209,8 +210,12 @@ class Bots:
     def update(self):
         now, error = time.time() * 1000, ''
         newest = self.scan(now)
-        bridge = table(read_json(BRIDGE / 'status.json'))
-        connected = bridge.get('ok') is True and bridge.get('complete') is True and now - number(bridge.get('updated')) < 6000
+        bridge = table(read_json(RUN / 'bridge-status.json'))
+        if not bridge or now - number(bridge.get('updated')) >= 12000:
+            disk_bridge = table(read_json(BRIDGE / 'status.json'))
+            if number(disk_bridge.get('updated')) > number(bridge.get('updated')):
+                bridge = disk_bridge
+        connected = bridge.get('ok') is True and bridge.get('complete') is True and now - number(bridge.get('updated')) < 12000
         if connected:
             try:
                 st = (RUN / 'roster.json').stat()
@@ -301,10 +306,10 @@ class Bots:
         return False
 
     # --- chats
-    def watch(self, agent_id):
+    def watch(self, agent_id, force=False):
         """Tell the bridge, every few seconds, which chat is open. It writes chat.json as long as it is told."""
         who, when = self.asked
-        if who == agent_id and time.monotonic() - when < 3:
+        if not force and who == agent_id and time.monotonic() - when < 4:
             return
         self.asked = (agent_id, time.monotonic())
 
@@ -320,29 +325,55 @@ class Bots:
                 pass
         threading.Thread(target=ask, daemon=True).start()
 
+    def unwatch(self):
+        """Tell the bridge the chat panel closed so it immediately returns to slow idle polling."""
+        if not self.asked[0]:
+            return
+        self.asked = (None, 0)
+
+        def ask():
+            try:
+                with socket.socket(socket.AF_UNIX) as s:
+                    s.settimeout(3)
+                    s.connect(str(BRIDGE / 'bridge.sock'))
+                    s.sendall((json.dumps(dict(method='unwatch')) + '\n').encode())
+                    s.shutdown(socket.SHUT_WR)
+                    s.recv(1024)
+            except OSError:
+                pass
+        threading.Thread(target=ask, daemon=True).start()
+
     def messages(self, agent_id):
         """(messages, error); each message is dict(id, mine, text)."""
         path = self.transcripts.get(agent_id)
-        if self.roster_stamp and self.roster_stamp[1].parent == RUN:
+        using_run = bool(self.roster_stamp and self.roster_stamp[1].parent == RUN)
+        if using_run:
             self.watch(agent_id)
             path = RUN / 'chat.json'
-            if table(read_json(path)).get('agentId') != agent_id:
-                return [], '正在读取聊天记录…' if self.snapshot['bridgeConnected'] else '桥接未连接，暂时读不到聊天'
         if path is None:
             return [], '聊天内容要等 Grok Bot 重启后才能显示' if self.rows and not self.transcripts else '暂无本地聊天记录'
         try:
             st = path.stat()
         except OSError:
+            if using_run:
+                return [], '正在读取聊天记录…' if self.snapshot['bridgeConnected'] else '桥接未连接，暂时读不到聊天'
             return [], '本地记录暂不可读'
         if st.st_size > 4 << 20:
             return [], '本地记录过大'
         stamp = (st.st_mtime_ns, st.st_size)
         old = self.chats.get(agent_id)
-        if old and old[0] == stamp:
+        if old and old[0] == stamp and (not using_run or self._chat_file_meta == (stamp, agent_id)):
             return old[1], ''
         data = read_json(path)
         if data is None:                                       # being written: what we had is still right
             return (old[1], '') if old else ([], '本地记录暂不可读')
+        if using_run:
+            file_agent = table(data).get('agentId')
+            self._chat_file_meta = (stamp, file_agent)
+            if file_agent != agent_id:
+                return [], '正在读取聊天记录…' if self.snapshot['bridgeConnected'] else '桥接未连接，暂时读不到聊天'
+            if table(data).get('error') and not table(table(data).get('value')).get('entries'):
+                return [], '聊天记录读取失败，请稍候重试'
         out = []
         entries = table(table(data).get('value')).get('entries')
         for e in entries if isinstance(entries, list) else []:

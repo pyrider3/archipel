@@ -43,7 +43,12 @@ import barpos  # noqa: E402
 import gfx  # noqa: E402
 from clock_island import dl, ease_back, mask_text, live, ctext  # noqa: E402
 from gfx import THEME, Spring, clamp, lerp, rrect  # noqa: E402
-from media_canvas import STATE, cover_surface, deliver, read  # noqa: E402
+from media_canvas import STATE, choose_player, cover_surface, deliver, read, save  # noqa: E402
+
+MPRIS_PREFIX = 'org.mpris.MediaPlayer2.'
+MPRIS_PATH = '/org/mpris/MediaPlayer2'
+MPRIS_PLAYER = 'org.mpris.MediaPlayer2.Player'
+DBUS_PROPS = 'org.freedesktop.DBus.Properties'
 
 BLACK = (.012, .012, .018)
 CAP_H, CAP_Y = 26.0, 7.0
@@ -200,6 +205,13 @@ class MediaIsland:
         cmd = read(STATE / 'island-cmd.json')
         self.cmd_seq = cmd.get('seq') if isinstance(cmd, dict) else None
         self._hovered_before = False
+        self._direct_lock = threading.Lock()
+        self._direct_state = None
+        self._direct_polling = False
+        self._direct_last = 0.0
+        self._direct_names = {}
+        self._direct_sel = read(STATE / 'selection.json').get('bus', '')
+        self._direct_pref = None
         on_change(vol(STATE / 'input.json'), self._hover_watch)
         GLib.timeout_add(3000, lambda: self.locate() or False)
         GLib.timeout_add(1500, self._prewarm)
@@ -251,9 +263,113 @@ class MediaIsland:
         GLib.timeout_add(700, lambda: (self.win.set_visible(False) if not self.is_open else None) or False)
         return False
 
+    def _canvas_alive(self):
+        st = read(vol(STATE / 'status.json'))
+        try:
+            return bool(st) and (time.time() - float(st.get('updated', 0)) < 4.0)
+        except (TypeError, ValueError):
+            return False
+
+    def _poll_direct_mpris(self, force=False):
+        now = time.monotonic()
+        if self._direct_polling or (not force and now - self._direct_last < 0.45):
+            return
+        self._direct_polling = True
+        self._direct_last = now
+
+        def work():
+            try:
+                bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                names = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                                      'ListNames', None, None, Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+                players = []
+                for name in names:
+                    if not name.startswith(MPRIS_PREFIX):
+                        continue
+                    try:
+                        props = bus.call_sync(name, MPRIS_PATH, DBUS_PROPS, 'GetAll',
+                                              GLib.Variant('(s)', (MPRIS_PLAYER,)), None,
+                                              Gio.DBusCallFlags.NONE, 400, None).unpack()[0]
+                        meta = props.get('Metadata') or {}
+                        if name not in self._direct_names:
+                            try:
+                                ident = bus.call_sync(name, MPRIS_PATH, DBUS_PROPS, 'Get',
+                                                      GLib.Variant('(ss)', ('org.mpris.MediaPlayer2', 'Identity')),
+                                                      None, Gio.DBusCallFlags.NONE, 300, None).unpack()[0]
+                                self._direct_names[name] = str(ident)
+                            except GLib.Error:
+                                self._direct_names[name] = name[len(MPRIS_PREFIX):]
+                        artists = meta.get('xesam:artist') or []
+                        artist = ' / '.join(map(str, artists)) if isinstance(artists, (list, tuple)) else str(artists)
+                        status = str(props.get('PlaybackStatus') or 'Stopped')
+                        players.append(dict(
+                            bus=name, name=self._direct_names[name],
+                            title=str(meta.get('xesam:title') or ''), artist=artist,
+                            status=status, playing=status == 'Playing',
+                            position=float(props.get('Position') or 0) / 1e6,
+                            length=float(meta.get('mpris:length') or 0) / 1e6,
+                            stamp=time.monotonic(),
+                            art_url=str(meta.get('mpris:artUrl') or ''),
+                            track_id=str(meta.get('mpris:trackid') or ''),
+                            can_seek=bool(props.get('CanSeek', False)),
+                            can_next=bool(props.get('CanGoNext', True)),
+                            can_previous=bool(props.get('CanGoPrevious', True)),
+                            volume=float(props['Volume']) if 'Volume' in props else None,
+                        ))
+                    except (GLib.Error, ValueError, TypeError):
+                        continue
+                chosen, selected = choose_player(players, self._direct_sel, self._direct_pref)
+                if selected != self._direct_sel:
+                    self._direct_sel = selected
+                    save(STATE / 'selection.json', dict(bus=selected))
+                if chosen:
+                    self._direct_pref = chosen['bus']
+                with self._direct_lock:
+                    self._direct_state = dict(player=chosen or {}, players=players, selection=selected)
+            except GLib.Error:
+                pass
+            finally:
+                self._direct_polling = False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _exec_direct_mpris(self, action, value, target, track_id, playing):
+        def work():
+            try:
+                if action == 'SelectPlayer':
+                    self._direct_sel = value or ''
+                    save(STATE / 'selection.json', dict(bus=self._direct_sel))
+                    self._poll_direct_mpris(force=True)
+                    return
+                if not target:
+                    return
+                bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                if action in ('PlayPause', 'Next', 'Previous'):
+                    bus.call_sync(target, MPRIS_PATH, MPRIS_PLAYER, action, None, None, Gio.DBusCallFlags.NONE, 600, None)
+                elif action == 'SetPosition' and track_id and value is not None:
+                    pos_us = int(max(0.0, float(value)) * 1e6)
+                    bus.call_sync(target, MPRIS_PATH, MPRIS_PLAYER, 'SetPosition',
+                                  GLib.Variant('(ox)', (track_id, pos_us)), None, Gio.DBusCallFlags.NONE, 600, None)
+                    if not playing:
+                        bus.call_sync(target, MPRIS_PATH, MPRIS_PLAYER, 'Pause', None, None, Gio.DBusCallFlags.NONE, 600, None)
+                elif action == 'Volume' and value is not None:
+                    v = max(0.0, min(1.0, float(value)))
+                    bus.call_sync(target, MPRIS_PATH, DBUS_PROPS, 'Set',
+                                  GLib.Variant('(ssv)', (MPRIS_PLAYER, 'Volume', GLib.Variant('d', v))),
+                                  None, Gio.DBusCallFlags.NONE, 600, None)
+            except (GLib.Error, ValueError, TypeError):
+                pass
+            finally:
+                self._poll_direct_mpris(force=True)
+
+        threading.Thread(target=work, daemon=True).start()
+
     def command(self, action, value=None):
-        deliver(dict(id=str(time.time_ns()), action=action, value=value, target=self.data.get('bus'),
-                     sent=time.monotonic()))
+        if self._canvas_alive():
+            deliver(dict(id=str(time.time_ns()), action=action, value=value, target=self.data.get('bus'),
+                         sent=time.monotonic()))
+        else:
+            self._exec_direct_mpris(action, value, self.data.get('bus'), self.data.get('track_id'), self.data.get('playing'))
         if action == 'PlayPause':
             new = not self.data.get('playing', False)
             self.data['playing'] = new
@@ -358,6 +474,8 @@ class MediaIsland:
         # what catches a click outside comes a moment later: the island is not to wait for it
         GLib.timeout_add(45, lambda: (self.catcher.present() if self.is_open else None) or False)
         gfx.glass_prepare()
+        if not self._canvas_alive():
+            self._poll_direct_mpris(force=True)
         self.win.present()
         self._start_frames()
 
@@ -443,7 +561,13 @@ class MediaIsland:
             self.frame_tick = self.da.add_tick_callback(self._frame)
 
     def _update_data(self, dt_):
-        st = read(vol(STATE / 'status.json'))
+        if self._canvas_alive():
+            st = read(vol(STATE / 'status.json'))
+        else:
+            if self.is_open:
+                self._poll_direct_mpris()
+            with self._direct_lock:
+                st = self._direct_state
         if st:
             self.data = (st.get('player') or {}).copy()
             self.players = st.get('players', [])

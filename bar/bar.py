@@ -91,7 +91,8 @@ class Bar(Gtk.Widget):
         self.screen = (1, 1.0)                # width and scale of its monitor
         self.reveal = Spring(0, 15, .86)      # the whole bar: 0 = above the edge of the screen
         self.flip = None                      # where the boxes were before a change of order: they travel from there
-        self.painted, self.paints = 0.0, 0    # when it was last seen, and how often
+        self.painted, self.paints, self.patch_paints = 0.0, 0, 0    # when it was last seen, and how often
+        self._base_node, self._base_meta, self._patch_only = None, None, False
         self.ticking, self.stepped, self.pace = 0, None, [0, 0.0, 0.0]
         self.face = host.settings.bar['face']
         self.pane = Pane(self)                # the glass below the words
@@ -102,7 +103,7 @@ class Bar(Gtk.Widget):
         self.glass = host.settings.glass      # what they are made of
         self.k, self.off = host.settings.zoom, 0.0      # how large everything is drawn, and how far down
         self.region = None                    # the part of the window that takes the pointer
-        self.edit, self.drag = False, None    # arranging; drag = [component, where it was taken, pointer x, pointer y]
+        self.edit, self.drag, self.scrub = False, None, None    # arranging; drag = [component, ...]; scrub = active slider component
         self.build()
         motion = Gtk.EventControllerMotion()
         motion.connect('enter', lambda _c, x, y: self.pointer(*self.units(x, y)))
@@ -224,6 +225,8 @@ class Bar(Gtk.Widget):
             surface.set_input_region(cairo.Region(cairo.RectangleInt(0, 0, *want)))
 
     def stop(self):
+        self._base_node = self._base_meta = None
+        self._patch_only = False
         for c in list(self.slots):
             self.guard(c, c.stop)
         self.parts, self.slots = {}, {}
@@ -238,6 +241,42 @@ class Bar(Gtk.Widget):
             self.waiting = 0
 
     # --- drawing
+    def queue_draw(self):
+        self._base_node = None
+        self._patch_only = False
+        super().queue_draw()
+
+    def queue_patch(self, c):
+        """Repaint only an isolated animated component (e.g. Squad) over the cached static bar render node."""
+        meta = self._base_meta
+        if self._base_node is not None and meta is not None and meta[4] is c \
+                and not self.ticking and not self.fuse.tick and not self.edit:
+            self._patch_only = True
+            Gtk.Widget.queue_draw(self)
+        else:
+            self.queue_draw()
+
+    def is_obscured(self):
+        """True when the bar is completely hidden or covered by a fullscreen window (zero visual difference to skip redraws)."""
+        win = self.get_root()
+        if win is None or not win.get_visible() or not self.reveal.t:
+            return True
+        if not WINDOWED and self.settings.bar['layer'] != 'overlay' and self.host.told is not None:
+            return self.host.told.is_fullscreen(self.output, self.screen[0], self.screen_high())
+        return False
+
+    def resume_calm(self):
+        for c in self.all():
+            fn = getattr(c, 'resume_calm', None)
+            if fn is not None:
+                fn()
+
+    def do_size_allocate(self, width, height, baseline):
+        if self._base_meta is not None and (width, height) != (self._base_meta[0], self._base_meta[1]):
+            self._base_node = self._base_meta = None
+            self._patch_only = False
+        Gtk.Widget.do_size_allocate(self, width, height, baseline)
+
     def frame(self, urgent=True):
         """Paint soon. What is not urgent waits for the next of 30 slots a second, so that several calm pictures (the
         faces, the clock's colon) share one repaint instead of causing one each."""
@@ -269,6 +308,7 @@ class Bar(Gtk.Widget):
     # --- motion
     def wake(self):
         """Something is about to move."""
+        self.resume_calm()
         if not self.ticking:
             self.stepped = None
             self.ticking = self.add_tick_callback(self.animate)
@@ -276,6 +316,8 @@ class Bar(Gtk.Widget):
 
     def rewake(self):
         """Shown again: a window that was gone has a new clock, so the old callback would wait for ever."""
+        self._base_node = self._base_meta = None
+        self._patch_only = False
         if self.ticking:
             self.remove_tick_callback(self.ticking)
             self.ticking = 0
@@ -416,6 +458,23 @@ class Bar(Gtk.Widget):
     def do_snapshot(self, snap):
         self.painted = time.monotonic()
         self.paints += 1
+        if self._patch_only and self._base_node is not None and self._base_meta is not None:
+            self._patch_only = False
+            w, h, k, off, pc, px, ph = self._base_meta
+            if w == self.get_width() and h == self.tall() and pc in self.slots and not self.slots[pc].leaving \
+                    and not self.edit and not self.ticking and not self.fuse.tick:
+                self.patch_paints += 1
+                snap.append_node(self._base_node)
+                snap.save()
+                if self.settings.drawn:
+                    snap.translate(point(0, off))
+                    snap.scale(k, k)
+                self.guard(pc, pc.draw, snap, px, 0, ph)
+                snap.restore()
+                return
+        self._patch_only = False
+        self._base_node = self._base_meta = None
+        self.resume_calm()
         for c in self.all():
             for s in c.streams():
                 s.seen()
@@ -430,19 +489,24 @@ class Bar(Gtk.Widget):
         shown = max(0.0, min(1.05, self.reveal.x))
         if shown < .004:
             return
+        steady = (self.face == 'fused' and self.reveal.settled and shown >= .999 and not self.edit
+                  and not self.ticking and not self.fuse.tick and not self.fuse.drop.there
+                  and self.fuse.guest is None and self.tint.settled
+                  and all(sp.settled for sp in self.style.values()))
+        target = Gtk.Snapshot() if steady else snap
         if shown < 1:
-            snap.push_opacity(max(0.0, min(1.0, shown * 1.4 - .4)))
-        snap.save()
-        snap.translate(point(0, -(1 - shown) * (height + 6)))
+            target.push_opacity(max(0.0, min(1.0, shown * 1.4 - .4)))
+        target.save()
+        target.translate(point(0, -(1 - shown) * (height + 6)))
         dim = self.number('background_opacity')
         if dim > .002:
             c = self.color('bg').copy()
             c.alpha *= dim
-            snap.append_color(c, rect(0, -8, width, height + 8))
+            target.append_color(c, rect(0, -8, width, height + 8))
         lift = -(1 - shown) * (height + 6) / self.k
         if drawn:
-            snap.translate(point(0, self.off))
-            snap.scale(self.k, self.k)
+            target.translate(point(0, self.off))
+            target.scale(self.k, self.k)
             width, height = width / self.k, UNITS
         ch = o['thickness'] * o['capsule_thickness']
         cy, radius = (height - ch) / 2, self.number('radius')
@@ -451,64 +515,87 @@ class Bar(Gtk.Widget):
         fill.alpha *= self.number('capsule_opacity')
         if self.face == 'words' and o['base'] == 'glass':
             side, edge = max(4, self.settings.gap), 4
-            self.pane.draw(snap, side, edge, width - 2 * side, height - 2 * edge, height / 2 - edge, self.number('smoke'),
+            self.pane.draw(target, side, edge, width - 2 * side, height - 2 * edge, height / 2 - edge, self.number('smoke'),
                            self.color('bg'), lift, min(1.0, shown), (self.k, self.off))
             bare = False
         else:
             self.pane.gone()
             bare = self.face == 'words' and dim < .6                    # the words lie on the wallpaper itself
         if bare:
-            snap.push_shadow([shade(5, .75), shade(1.5, .6)])
+            target.push_shadow([shade(5, .75), shade(1.5, .6)])
         rows = self.place(width)
         if self.face == 'fused':
             rows = self.fuse.make_way(rows)
         stuck = self.face == 'stickers'
         if stuck:
-            self.stage.below(snap)
+            self.stage.below(target)
         if self.face == 'fused':
-            self.fuse.draw(snap, rows, height, lift, min(1.0, shown), self.scale)
+            self.fuse.draw(target, rows, height, lift, min(1.0, shown), self.scale)
         else:
             self.fuse.gone()
+        patch_comp = None
+        if steady and not self.fuse.tick:
+            for c, s, x, w in rows:
+                if getattr(c, 'isolated', False) and s.here.x >= .995 and s.lift.x <= .001 and s.press.x <= .001 \
+                        and self.fuse.away(c) <= .001 and not self.has_capsule(c) \
+                        and getattr(c, 'wide', None) is not None and c.wide.settled:
+                    patch_comp = c
+                    break
         rows.sort(key=lambda r: r[1].lift.x)                            # what is being carried lies on top
         for c, s, x, w in rows:
+            if c is patch_comp:
+                continue
             here, lift = max(0.0, s.here.x), s.lift.x
             away = self.fuse.away(c) if self.face == 'fused' else 0.0
             if away > .985:
                 continue
             size = (.55 + .45 * here) * (1 - .07 * s.press.x) * (1 + .10 * lift)
-            snap.save()
+            target.save()
             if abs(size - 1) > .0005 or self.edit or lift > .001:
-                snap.translate(point(x + w / 2, height / 2))
-                snap.scale(size, size)
+                target.translate(point(x + w / 2, height / 2))
+                target.scale(size, size)
                 if self.edit:                                           # they tremble a little: they can be taken now
                     seed = sum(c.name.encode()) % 7
-                    snap.rotate(1.1 * (1 - lift) * math.sin(time.monotonic() * 13 + seed))
-                snap.translate(point(-x - w / 2, -height / 2))
+                    target.rotate(1.1 * (1 - lift) * math.sin(time.monotonic() * 13 + seed))
+                target.translate(point(-x - w / 2, -height / 2))
             faded = here < .995 or lift > .01 or away > .01
             if faded:
-                snap.push_opacity(max(0.0, min(1.0, here * 1.3 - .3)) * (1 - .12 * lift) * (1 - away))
+                target.push_opacity(max(0.0, min(1.0, here * 1.3 - .3)) * (1 - .12 * lift) * (1 - away))
             if self.has_capsule(c):
-                snap.push_rounded_clip(rounded(x, cy, w, ch, radius))
-                snap.append_color(fill, rect(x, cy, w, ch))
+                target.push_rounded_clip(rounded(x, cy, w, ch, radius))
+                target.append_color(fill, rect(x, cy, w, ch))
                 if s.hover.x > .004:
-                    snap.append_color(rgba('#000000' if light else '#ffffff', .10 * s.hover.x), rect(x, cy, w, ch))
-                snap.pop()
+                    target.append_color(rgba('#000000' if light else '#ffffff', .10 * s.hover.x), rect(x, cy, w, ch))
+                target.pop()
             plain = stuck and not hasattr(c, 'bodies')                  # what somebody made themselves gets a shadow at least
             if plain:
-                snap.push_shadow([shade(5, .75), shade(1.5, .6)])
-            self.guard(c, c.draw, snap, c.x, 0, height)
+                target.push_shadow([shade(5, .75), shade(1.5, .6)])
+            self.guard(c, c.draw, target, c.x, 0, height)
             if plain:
-                snap.pop()
+                target.pop()
             if faded:
-                snap.pop()
-            snap.restore()
+                target.pop()
+            target.restore()
         if bare:
-            snap.pop()
+            target.pop()
         if stuck:
-            self.stage.above(snap, self.scale)
-        snap.restore()
+            self.stage.above(target, self.scale)
+        target.restore()
         if shown < 1:
-            snap.pop()
+            target.pop()
+        if steady:
+            base_node = target.to_node()
+            if base_node is not None:
+                snap.append_node(base_node)
+            if patch_comp is not None:
+                self._base_node = base_node
+                self._base_meta = (self.get_width(), self.tall(), self.k, self.off, patch_comp, patch_comp.x, height)
+                snap.save()
+                if drawn:
+                    snap.translate(point(0, self.off))
+                    snap.scale(self.k, self.k)
+                self.guard(patch_comp, patch_comp.draw, snap, patch_comp.x, 0, height)
+                snap.restore()
 
     def fit(self, monitor):
         screen = (monitor.get_geometry().width, round(monitor.get_scale() * 120) / 120)
@@ -540,6 +627,10 @@ class Bar(Gtk.Widget):
     def pointer(self, x, y):
         if x is not None:
             self.at = (x, y)
+        if self.scrub is not None:
+            if x is not None:
+                self.guard(self.scrub, self.scrub.scrub_move, *self.local(self.scrub))
+            return
         if self.edit:
             if self.drag and x is not None:
                 self.carry(x, y)
@@ -574,9 +665,13 @@ class Bar(Gtk.Widget):
         self.pointer(x, y)
         c = self.under
         if c is not None:
+            btn = gesture.get_current_button()
+            if btn == 1 and hasattr(c, 'scrub_start') and self.guard(c, c.scrub_start, *self.local(c)):
+                self.scrub = c
+                return
             self.slots[c].press.t = 1.0
             self.wake()
-            self.tap(c, gesture.get_current_button())
+            self.tap(c, btn)
 
     def tap(self, c, button):
         """A click on a component: what the settings say for it (component.NAME.do_right = a command), or else what it does itself."""
@@ -613,6 +708,10 @@ class Bar(Gtk.Widget):
         return True
 
     def released(self):
+        if self.scrub is not None:
+            c, self.scrub = self.scrub, None
+            self.guard(c, c.scrub_end)
+            self.pointer(*self.at)
         for s in self.slots.values():
             if s.press.t:
                 s.press.x = max(s.press.x, .6)                # a quick tap is seen too
@@ -1116,13 +1215,21 @@ class Host:
         if cmd == 'wallfade':
             wp = self.services.get('wallpaper')
             return wp.ctl(args) if wp and hasattr(wp, 'ctl') else dict(ok=False)
+        if cmd == 'light':
+            import light as LIGHT
+            how = args[0] if args else 'up'
+            pct = args[1] if len(args) > 1 else '5'
+            if how in ('up', 'down', 'set'):
+                res = LIGHT.LIGHT.step_percent(how, pct, allow_zero=True, duration=0.095, write_note_file=True)
+                return dict(ok=res is not None, raw=res[0] if res else None, max=res[1] if res else None)
+            return dict(ok=False)
         if cmd == 'quit':
             GLib.idle_add(self.quit)
             return dict(ok=True)
         if cmd == 'status':
             return dict(pid=os.getpid(), error=self.settings.error, other_shell=self.other_shell,
                         services={n: s.state() for n, s in self.services.items()}, bars={n: dict(
-                visible=w.get_visible(), pace=b.pace, paints=b.paints, size=[b.get_width(), b.get_height()],
+                visible=w.get_visible(), pace=b.pace, paints=b.paints, patch_paints=b.patch_paints, size=[b.get_width(), b.get_height()],
                 components=[dict(name=c.name, x=round(c.x, 2), width=round(b.guard(c, c.width) or 0, 2),
                                  steps=getattr(c, 'steps', None), connected=all(s.sock is not None for s in c.streams()),
                                  frames=sum(s.frames for s in c.streams())) for c in b.all()]) for n, (w, b) in self.bars.items()})

@@ -59,8 +59,10 @@ catch(e){
 process.on('exit',()=>{try{if(fs.readFileSync(lockPath,'utf8')===String(process.pid))fs.unlinkSync(lockPath);}catch{}});
 
 const hiddenArgs=forwardArgs.includes('--opened-at-login')?forwardArgs:['--opened-at-login',...forwardArgs];
-let app=null,buffer='',seq=0,closed=false,session=null,pollBusy=false;
+const runDir=path.join(process.env.XDG_RUNTIME_DIR||`/run/user/${process.getuid()}`,'grok-bot-strip');
+let app=null,buffer='',seq=0,closed=false,session=null,pollBusy=false,pollAgain=false,pollTimer=null;
 let hadRenderer=false,noPageStreak=0,recovering=false,inFlightSends=0,lastRecoveryAt=0;
+let lastSendAt=0,lastDiskSig='',lastDiskAt=0,needDisposeChat=false;
 const pending=new Map(),sends=new Map();
 
 function rejectAllPending(message){
@@ -108,9 +110,11 @@ function rpc(method,params={},sessionId){
 }
 
 const findClient=`function findClient(){
+ const c=window.__archipelClient;
+ if(c&&c.sendJournal&&c.roster&&c.transcript){try{if(c.roster.snapshots?.get())return c;}catch{window.__archipelClient=null;}}
  const pending=[],seen=new Set();
  for(const el of document.querySelectorAll('body,#root,#app,body > div'))for(const key of Object.keys(el))if(key.startsWith('__reactContainer$')||key.startsWith('__reactFiber$')){const root=el[key];if(root)pending.push(root.stateNode?.current||root);}
- while(pending.length&&seen.size<12000){const f=pending.pop();if(!f||seen.has(f))continue;seen.add(f);const v=f.memoizedProps?.value;if(v&&v.sendJournal&&v.roster&&v.transcript)return v;if(f.child)pending.push(f.child);if(f.sibling)pending.push(f.sibling);}
+ while(pending.length&&seen.size<12000){const f=pending.pop();if(!f||seen.has(f))continue;seen.add(f);const v=f.memoizedProps?.value;if(v&&v.sendJournal&&v.roster&&v.transcript){window.__archipelClient=v;return v;}if(f.child)pending.push(f.child);if(f.sibling)pending.push(f.sibling);}
  throw Error('Application client not ready');
 }`;
 
@@ -160,7 +164,18 @@ async function recoverHiddenRenderer(){
  return true;
 }
 
-async function status(){return evaluate(`const s=client.roster.snapshots.get(),rows=(s.agents?.rows||[]).filter(a=>!a.isHiddenFromSidebar&&!a.isRemovedFromSidebar);return {ok:true,complete:s.hasCompleteRoster,loadState:s.loadState,updated:Date.now(),rows:rows.map(a=>({id:a.id,name:a.name,avatarShape:a.avatarShape,avatarColor:a.avatarColor,unreadCount:a.unreadCount,hasUnread:a.hasUnread,awaitingUserResponse:a.awaitingUserResponse?{reason:a.awaitingUserResponse.reason,reasonCopy:a.awaitingUserResponse.reasonCopy}:null,lastEntry:a.lastEntry?{text:a.lastEntry.text}:null,lastActivityAt:a.lastActivityAt,notifyOnUpdatesEnabled:a.notifyOnUpdatesEnabled,notificationsEnabled:a.notificationsEnabled})),agents:rows.map(a=>({id:a.id,name:a.name,isRunning:!!a.isRunning,isComposingMessage:!!a.isComposingMessage,waiting:!!a.awaitingUserResponse}))};`);}
+const statusExpr=`const s=client.roster.snapshots.get(),rows=(s.agents?.rows||[]).filter(a=>!a.isHiddenFromSidebar&&!a.isRemovedFromSidebar);const st={ok:true,complete:s.hasCompleteRoster,loadState:s.loadState,updated:Date.now(),rows:rows.map(a=>({id:a.id,name:a.name,avatarShape:a.avatarShape,avatarColor:a.avatarColor,unreadCount:a.unreadCount,hasUnread:a.hasUnread,awaitingUserResponse:a.awaitingUserResponse?{reason:a.awaitingUserResponse.reason,reasonCopy:a.awaitingUserResponse.reasonCopy}:null,lastEntry:a.lastEntry?{text:a.lastEntry.text}:null,lastActivityAt:a.lastActivityAt,notifyOnUpdatesEnabled:a.notifyOnUpdatesEnabled,notificationsEnabled:a.notificationsEnabled})),agents:rows.map(a=>({id:a.id,name:a.name,isRunning:!!a.isRunning,isComposingMessage:!!a.isComposingMessage,waiting:!!a.awaitingUserResponse}))};`;
+
+async function status(){return evaluate(`${statusExpr}return st;`);}
+
+async function pollState(watchId,disposeChat){
+ const chatCode=watchId
+  ?`let chat=null;try{const id=${JSON.stringify(watchId)},tr=client.transcript;if(window.archipelChat?.id!==id){window.archipelChat?.keep?.dispose?.();window.archipelChat={id,keep:tr.retain(id)};tr.load(id,{background:true});}const now=tr.snapshotsFor(id).get(),str=v=>typeof v==='string'?v:null;chat={agentId:id,loadState:now?.loadState??now?.status??null,value:{entries:(now?.entries||[]).slice(-90).map(e=>({id:e.id,kind:e.kind,role:e.role,channel:e.channel??null,content:str(e.content),message:e.message?{type:e.message.type,channel:e.message.channel??null,content:str(e.message.content)}:null}))}};}catch(e){chat={agentId:${JSON.stringify(watchId)},error:String(e.message).slice(0,200)};}`
+  :disposeChat
+   ?`try{window.archipelChat?.keep?.dispose?.();}catch{}window.archipelChat=null;const chat=null;`
+   :`const chat=null;`;
+ return evaluate(`${statusExpr}${chatCode}return {st,chat};`);
+}
 
 async function send(req){
  if(!/^[0-9a-f-]{36}$/i.test(req.agentId||'')||typeof req.text!=='string'||!req.text.trim()||req.text.length>12000||!/^[0-9a-z-]{12,100}$/i.test(req.requestId||''))throw Error('Invalid message request');
@@ -183,8 +198,9 @@ const server=net.createServer({allowHalfOpen:true},socket=>{
    const req=JSON.parse(input.split('\n')[0]);let response;
    if(req.method==='health')response={ok:true,pid:process.pid,appPid:app?.pid??null,transport:'cdp-pipe',recovering};
    else if(req.method==='status')response=await status();
-   else if(req.method==='watch'){if(!/^[0-9a-f-]{36}$/i.test(req.agentId||''))throw Error('Invalid agent');globalThis.watched={id:req.agentId,at:Date.now()};response={ok:true};}
-   else if(req.method==='send')response=await send(req);
+   else if(req.method==='watch'){if(!/^[0-9a-f-]{36}$/i.test(req.agentId||''))throw Error('Invalid agent');const changed=globalThis.watched?.id!==req.agentId;globalThis.watched={id:req.agentId,at:Date.now()};needDisposeChat=false;if(changed)nudgePoll(5);response={ok:true};}
+   else if(req.method==='unwatch'){if(globalThis.watched){globalThis.watched=null;needDisposeChat=true;nudgePoll(40);}response={ok:true};}
+   else if(req.method==='send'){response=await send(req);lastSendAt=Date.now();nudgePoll(30);}
    else if(req.method==='recover'){const started=await recoverHiddenRenderer();response={ok:started,appPid:app?.pid??null};}
    else throw Error('Unsupported bridge method');
    socket.end(JSON.stringify(response)+'\n');
@@ -193,33 +209,71 @@ const server=net.createServer({allowHalfOpen:true},socket=>{
 });
 server.listen(socketPath,()=>fs.chmodSync(socketPath,0o600));
 
-const timer=setInterval(async()=>{
- if(pollBusy||recovering||closed)return;pollBusy=true;
+function writeAtomic(filePath,text){
+ const tmp=filePath+'.tmp';
+ fs.writeFileSync(tmp,text,{mode:0o600});
+ fs.renameSync(tmp,filePath);
+}
+
+function mirrorDiskStatus(payload){
+ const sig=JSON.stringify({...payload,updated:0});
+ const now=Date.now();
+ if(sig===lastDiskSig&&now-lastDiskAt<30000)return;
+ lastDiskSig=sig;lastDiskAt=now;
+ writeAtomic(path.join(dir,'status.json'),JSON.stringify(payload));
+}
+
+function nextDelay(s){
+ if(globalThis.watched||Date.now()-lastSendAt<15000)return 300;
+ if((s?.agents||[]).some(a=>a.isRunning||a.isComposingMessage))return 1200;
+ return 3500;
+}
+
+function schedulePoll(ms){
+ if(closed)return;
+ if(pollTimer){clearTimeout(pollTimer);pollTimer=null;}
+ pollTimer=setTimeout(pollOnce,ms);
+}
+
+function nudgePoll(delay=15){
+ if(closed||recovering)return;
+ if(pollBusy){pollAgain=true;return;}
+ schedulePoll(delay);
+}
+
+async function pollOnce(){
+ pollTimer=null;
+ if(pollBusy||recovering||closed){schedulePoll(500);return;}
+ pollBusy=true;
+ let delay=1500;
  try{
   // Since 1.15 the app encrypts its files, so the list and the open chat come from the running app. They hold what people
   // wrote: they only go to the runtime directory, which is in memory and closed to others.
-  const {rows,...s}=await status();
-  const run=path.join(process.env.XDG_RUNTIME_DIR||`/run/user/${process.getuid()}`,'grok-bot-strip');
-  fs.mkdirSync(run,{recursive:true,mode:0o700});
-  const put=(name,value)=>{
-   const text=JSON.stringify(value),last=(globalThis.written??={});
-   if(last[name]===text&&fs.existsSync(path.join(run,name)))return;
-   fs.writeFileSync(path.join(run,name+'.tmp'),text,{mode:0o600});fs.renameSync(path.join(run,name+'.tmp'),path.join(run,name));last[name]=text;
-  };
-  if(s.complete)put('roster.json',{value:{rows}});
+  let watchId=null,dispose=needDisposeChat;
   const watched=globalThis.watched;
   if(watched&&Date.now()-watched.at>12000){
-   globalThis.watched=null;
-   await evaluate('window.archipelChat?.keep?.dispose?.();window.archipelChat=null;return true;');
-  }else if(watched)try{put('chat.json',await evaluate(`const id=${JSON.stringify(watched.id)},tr=client.transcript;
-   if(window.archipelChat?.id!==id){window.archipelChat?.keep?.dispose?.();window.archipelChat={id,keep:tr.retain(id)};tr.load(id,{background:true});}
-   const now=tr.snapshotsFor(id).get(),str=v=>typeof v==='string'?v:null;
-   return {agentId:id,loadState:now?.loadState??now?.status??null,value:{entries:(now?.entries||[]).slice(-90).map(e=>({id:e.id,kind:e.kind,role:e.role,channel:e.channel??null,content:str(e.content),message:e.message?{type:e.message.type,channel:e.message.channel??null,content:str(e.message.content)}:null}))}};`));}catch(e){put('chat.json',{agentId:watched.id,error:String(e.message).slice(0,200)});}
-  const tmp=path.join(dir,'status.tmp');
-  fs.writeFileSync(tmp,JSON.stringify(s),{mode:0o600});
-  fs.renameSync(tmp,path.join(dir,'status.json'));
+   globalThis.watched=null;dispose=true;
+  }else if(watched){
+   watchId=watched.id;dispose=false;
+  }
+  needDisposeChat=false;
+  const {st,chat}=await pollState(watchId,dispose);
+  const {rows,...s}=st;
+  fs.mkdirSync(runDir,{recursive:true,mode:0o700});
+  const put=(name,value)=>{
+   const text=JSON.stringify(value),last=(globalThis.written??={});
+   if(last[name]===text&&fs.existsSync(path.join(runDir,name)))return;
+   writeAtomic(path.join(runDir,name),text);last[name]=text;
+  };
+  if(s.complete)put('roster.json',{value:{rows}});
+  if(chat)put('chat.json',chat);
+  writeAtomic(path.join(runDir,'bridge-status.json'),JSON.stringify(s));
+  mirrorDiskStatus(s);
+  delay=nextDelay(s);
  }catch(e){
-  fs.writeFileSync(path.join(dir,'status.json'),JSON.stringify({ok:false,updated:Date.now(),error:String(e.message).slice(0,200)}),{mode:0o600});
+  const errPayload={ok:false,updated:Date.now(),error:String(e.message).slice(0,200)};
+  try{fs.mkdirSync(runDir,{recursive:true,mode:0o700});writeAtomic(path.join(runDir,'bridge-status.json'),JSON.stringify(errPayload));}catch{}
+  try{mirrorDiskStatus(errPayload);}catch{}
   if(e.code==='NO_PAGES'){
    noPageStreak++;
    if(hadRenderer&&noPageStreak>=3&&inFlightSends===0&&Date.now()-lastRecoveryAt>30000){
@@ -228,9 +282,16 @@ const timer=setInterval(async()=>{
   }else{
    noPageStreak=0;
   }
- }finally{pollBusy=false;}
-},1500);
+  delay=1500;
+ }finally{
+  pollBusy=false;
+  if(pollAgain){pollAgain=false;schedulePoll(15);}
+  else schedulePoll(delay);
+ }
+}
 
-function cleanup(){if(closed)return;closed=true;clearInterval(timer);rejectAllPending('Bridge closed');server.close();try{fs.unlinkSync(socketPath)}catch{};}
+schedulePoll(400);
+
+function cleanup(){if(closed)return;closed=true;if(pollTimer){clearTimeout(pollTimer);pollTimer=null;}rejectAllPending('Bridge closed');server.close();try{fs.unlinkSync(socketPath)}catch{};}
 process.on('SIGTERM',()=>{cleanup();try{app?.kill('SIGTERM');}catch{}});
 process.on('SIGINT',()=>{cleanup();try{app?.kill('SIGTERM');}catch{}});
