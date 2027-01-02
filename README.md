@@ -1,288 +1,374 @@
 <div align="center">
 
-<img src="docs/assets/hero.svg" alt="archipel — A Liquid-Glass Desktop Shell for niri, Umbriel & Hyprland" width="100%" />
+<img src="icons/archipel.svg" alt="" width="84" />
+
+# archipel
+
+**一整套会呼吸的 Wayland 桌面外壳。**<br />
+顶栏、灵动岛、通知、启动器、锁屏、壁纸和设置，出自同一种手感。
+
+为 **niri** 而生，也能跑在 **Umbriel** 和 **Hyprland** 上。
+
+[安装](#安装) · [顶栏](#一条栏四种性格) · [实时玻璃](#真正实时的玻璃) · [命令](#快捷键与命令) · [自定义](#做成你自己的) · [English](README.en.md)
+
+![niri](https://img.shields.io/badge/niri-26.04+-3584e4?style=flat-square)
+![Umbriel](https://img.shields.io/badge/Umbriel-1.1+-7b5c9e?style=flat-square)
+![Hyprland](https://img.shields.io/badge/Hyprland-supported-e58a86?style=flat-square)
+![GTK 4](https://img.shields.io/badge/GTK-4-131b3e?style=flat-square)
+[![MIT](https://img.shields.io/badge/license-MIT-131b3e?style=flat-square)](LICENSE)
 
 <br />
 
-[![Wayland](https://img.shields.io/badge/Wayland-niri%20%7C%20Umbriel%20%7C%20Hyprland-3584e4?style=for-the-badge&logo=wayland&logoColor=white)](https://github.com/YaLTeR/niri)
-[![GTK 4](https://img.shields.io/badge/UI-GTK%204%20%2B%20OpenGL-7c5cff?style=for-the-badge&logo=gtk&logoColor=white)](https://gtk.org)
-[![Python](https://img.shields.io/badge/Python-3.12%2B-12b3a3?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
-[![License](https://img.shields.io/badge/License-MIT%20%2F%20GPL--3.0-1e293b?style=for-the-badge)](LICENSE)
-
-<br />
-
-**给 `niri`、`Umbriel` 与 `Hyprland` 打造的一整套独立 Wayland 桌面外壳——顶栏、灵动岛、通知、实时窗口切换、字绘屏保与锁屏、一句话交互、壁纸与高度自定义设置，风格浑然一体，不依赖 Noctalia 或任何第三方壳。**
-
-*A standalone, tactile liquid-glass desktop shell for **niri**, **Umbriel**, and **Hyprland** — bar, dynamic islands, live window switcher, notifications, GPU living typography & lock screen, natural-language desktop control, wallpaper, and a full settings suite in one cohesive design language.*
-
-<br />
-
-[✨ 四种顶栏](#-四种顶栏与光边画框) · [🪄 桌面奇观](#-桌面奇观与效率工具) · [🌐 多合成器适配](#-多合成器适配niri--umbriel--hyprland) · [💎 同帧玻璃补丁](#-同帧原生玻璃与软体物理niri-可选) · [🗺️ 架构一览](#️-架构一览) · [🚀 快速安装](#-快速安装) · [⌨️ 命令速查](#️-命令速查)
+<img src="docs/assets/hero.webp" alt="点一下时间，日历从顶栏里长出来；再点歌曲，播放器长出来；鼠标碰一下中间，工作区一层层展开；通知从铃铛旁落下" width="100%" />
 
 </div>
 
----
+<br />
 
-## ✨ 四种顶栏与光边画框
+archipel 是“群岛”的意思。平时它只是屏幕顶上安静的三小块；你碰到哪一块，哪一块就长成一座岛，用完再缩回去。
 
-一套底层服务，**五种截然不同的桌面形态**，通过 `archipel bar <style>` 或「桌面设置 → 顶栏」实时切换，无需重启桌面：
+- **东西从哪来，就回哪去。** 面板从你点的地方长出来，旁边的让开位置，收起时再合回去。没有凭空弹出的窗口。
+- **一套，不是一堆。** 不用再拼 waybar、mako、rofi 和一叠脚本，也不依赖别的桌面外壳。
+- **点着改，也能写着改。** 有完整的图形设置，也有一份优先级更高的 `config.toml`。
+- **只动你的家目录。** 安装不需要 `sudo`；改合成器配置前会留备份，改完先校验。
+
+> [!NOTE]
+> 本页的图都是 archipel 运行时的真实画面，拍摄时用的是打了补丁的 niri；日程、歌曲和通知是演示数据。
+
+## 一条栏，四种性格
+
+随时切换，不用重启桌面：`archipel bar fused | words | stickers | capsules`
+
+**`fused` 连体玻璃**：三块完整的玻璃，没有一粒一粒的胶囊。中间可以换成叠着的工作区，一碰就展开，窗口能直接拖过去。
+
+<img src="docs/assets/bar-fused-glass.webp" alt="连体玻璃，浅色通透" width="100%" />
+<img src="docs/assets/bar-fused-black.webp" alt="连体玻璃，纯黑" width="100%" />
+
+**`words` 只有字**：像杂志的页眉，只剩字和细线图标。
+
+<img src="docs/assets/bar-words.webp" alt="只有字" width="100%" />
+
+**`stickers` 贴纸**：手绘粗描边。唱片会转，歌名跟着音乐跳。
+
+<img src="docs/assets/bar-stickers.webp" alt="贴纸" width="100%" />
+
+**`capsules` 胶囊**：经典的灵动岛，每样东西各自一粒，可以拖着排。
+
+<img src="docs/assets/bar-capsules.webp" alt="胶囊" width="100%" />
+
+## 每一块都是一座岛
+
+<img src="docs/assets/islands.webp" alt="从左到右：时钟与日历、日程时间轴、音乐、速控中心" width="100%" />
+
+日历、计时器、番茄钟和秒表；能直接增删拖动的日程；播放器；右键顶栏中间打开的速控中心。还有 Wi‑Fi、蓝牙、音量、亮度、电池、托盘和通知，各有各的岛。
+
+材质有三种：**纯色**、**通透液态**、**Material**。可以全局统一，也可以按区域分别选；深浅色、色盘和从壁纸取色都在设置里。
+
+<img src="docs/assets/light.webp" alt="浅色的通透玻璃" width="100%" />
+
+## 两样最特别的
 
 <table>
-  <tr>
-    <td width="50%" valign="top">
-      <p align="center"><img src="settings-app/faces/fused.png" alt="连体玻璃 Fused" width="100%" /></p>
-      <strong>🫧 连体玻璃 <code>fused</code>（推荐）</strong><br />
-      没有零散胶囊，只有三块温润的奶白/暗黑液态玻璃：左为时间、日程与歌，中为应用与工作区，右为状态与小伙伴。全局只有一滴高亮色像水滴一样流向焦点所在；各灵动岛直接从栏中「生长」而出，邻居自然让位，通知从铃铛里滴落，收起时重新融为一体。
-      <br /><sub>搭配 <code>middle = "deck"</code> 可开启<strong>叠着的玻璃</strong>：每个工作区化作一片前后堆叠的实时缩略玻璃，鼠标一碰层层滑落，可直接拖拽窗口跨工作区。</sub>
-    </td>
-    <td width="50%" valign="top">
-      <p align="center"><img src="settings-app/faces/capsules.png" alt="胶囊 Capsules" width="100%" /></p>
-      <strong>💊 独立胶囊 <code>capsules</code></strong><br />
-      经典灵动岛语言：时钟、日程、媒体、工作区刻度尺、托盘、通知、系统状态、电量与 Grok Bot 各自独立成丸；每个组件都能在「桌面设置」里点击、拖拽排序，自由分配到左 / 中 / 右区域或随时增删，支持黑色、通透液态与 Material 三套面板质感。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <p align="center"><img src="settings-app/faces/words.png" alt="只有字 Words" width="100%" /></p>
-      <strong>✒️ 只有字 <code>words</code></strong><br />
-      极简杂志排版：去掉一切胶囊与累赘，粗体时间、农历/日期、天气、歌名、前台程序与细线图标漂浮在一条圆角玻璃（或纯暗底 / 无底）之上，让壁纸自然透出。中部的微光圆点即工作区，一点直达。
-    </td>
-    <td width="50%" valign="top">
-      <p align="center"><img src="settings-app/faces/stickers.png" alt="贴纸 Stickers" width="100%" /></p>
-      <strong>🎨 趣味贴纸 <code>stickers</code></strong><br />
-      每样组件都是一张粗描边手作贴纸：太阳（夜晚变月亮）光芒每秒走一格，黑胶唱片持续旋转，歌名随频谱起舞；换歌时小幽灵飞过撞走旧歌名，来通知时小伙伴跳起敲铃，切窗口整条栏掀起一波跳跃，指针划过谁近谁抬头。
-    </td>
-  </tr>
+<tr>
+<td width="50%"><img src="docs/assets/zihui.webp" alt="满屏的字飘散，又聚成一幅由字组成的壁纸，鼠标经过处像放大镜" width="100%" /></td>
+<td width="50%"><img src="docs/assets/frame.webp" alt="屏幕边缘一圈光，鼠标碰到哪边，哪边就鼓出一块面板" width="100%" /></td>
+</tr>
+<tr>
+<td valign="top">
+
+**字绘** · `archipel zihui`
+
+屏幕碎成两万多个字，再聚成一幅画。远看是你的壁纸，近看是你的一天：时间、天气、歌、日程。鼠标是放大镜，音乐会掀起浪。
+
+它也能当**锁屏**：不显示通知内容和窗口标题，每敲一个键就有一个字落下。万一它崩溃，`swaylock` 会立刻接手。
+
+</td>
+<td valign="top">
+
+**画框** · `archipel frame on`
+
+没有顶栏，只在屏幕边上留一圈光，窗口占满整个屏幕。
+
+一圈就是一天，光点是今天的日程。鼠标碰到哪边，哪边就鼓出来：上面是时间，左边是音量，下面是音乐，右边是通知。
+
+</td>
+</tr>
 </table>
 
-> **🖼️ 无栏「画框」布局（`archipel frame on`）**：彻底拿掉顶栏，只在屏幕边缘留一圈纤细光带，窗口全屏铺满。绕屏幕一圈即 24 小时，彩色光点标记今日日程，白点指向此刻；鼠标轻触四边，对应面板自然鼓出——上边时间与灵动岛、左边音量、下边音乐、右下角程序、右边通知。全屏观影时自动静默，只保留音量与通知。
-
----
-
-## 🪄 桌面奇观与效率工具
+## 每天都会用到的
 
 <table>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>🌊 字绘屏保与字绘锁屏 <code>Mod+P</code> / <code>archipel-lock</code></h3>
-      眼前的屏幕在 GPU 上碎成两万五千个独立字符，再重新聚成一幅画：<strong>远看是你的壁纸，近看是你的一天</strong>——此刻时间、正在放的歌、日程、最新通知与打开的窗口。鼠标化作放大镜，音频频谱驱动字浪起伏；点歌名暂停、滚轮切歌、拖住音量直调，<code>Tab</code> 在壁纸 / 专辑封面 / 冻屏之间切换；支持自动后台拍摄 Wallpaper Engine 动态壁纸。<br />
-      <strong>原生字绘锁屏（<code>ext-session-lock</code>）</strong>：锁屏时画面同样碎成字海，仅保留时间、天气与音乐，自动隐去私密消息与窗口标题；每敲一个按键从字浪中落下一字，密码错误全屏震散。设置中也可切换 <code>hyprlock</code>，任意异常退出均自动切 <code>swaylock</code> 兜底。
-    </td>
-    <td width="50%" valign="top">
-      <h3>💬 一句话 <code>Mod+/</code> / <code>archipel say</code></h3>
-      整个桌面变成一段活的文字：几点、天气、音乐、音量、网络、下个日程与最新消息。每个彩色词都能直接操作——按住数字上下拖调数值，歌名上滚轮切歌，点击词条直达对应灵动岛。继续往下打字：<em>“把音乐关了，九点叫我喝水”</em>，常见指令纯本机秒懂，复杂语句可选交由本地 Claude Code 或兼容 OpenAI 的接口转成受限安全动作执行；提醒持久化落盘，重启不丢。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>🪟 实时缩略切换器与一键全局浮动</h3>
-      · <strong><code>Mod+Tab</code> / <code>Alt+Tab</code> 窗口切换器（<code>switch</code>）</strong>：基于 <code>notifd/livewin</code> 捕获实时窗口缩略图，支持按最近使用顺序切窗与 <code>Mod+`</code> 同应用内切换，原生支持 <code>niri</code>、<code>Umbriel</code> 与 <code>Hyprland</code><br />
-      · <strong>一键全局浮动（<code>archipel float</code>）</strong>：在平铺桌面与全窗口自由浮动模式之间一键切换；进入浮动模式自动唤出底部程序坞，切回平铺后完整恢复原有窗口顺序与程序坞状态，支持登录自动还原
-    </td>
-    <td width="50%" valign="top">
-      <h3>⚙️ 高度自定义设置中心 <code>archipel settings</code></h3>
-      <strong>9 大分类、32 个配置页、500+ 项即时搜索</strong>，追平 Noctalia / DMS 的定制自由度：<br />
-      · <strong>统一配色引擎</strong>：深浅色模式 + 6 套精选色盘 + 壁纸（含 Wallpaper Engine 预览）自动取色 + 屏幕吸管取色<br />
-      · <strong>精细布局与手感</strong>：多显示器独立顶栏预设、可视化拖拽排布组件、交互式快捷键录制器、窗口规则（透明度 / 磨砂 / 描边 / 圆角 / 隐私防录屏）<br />
-      · <strong>安全校验回滚</strong>：写入合成器配置前自动调用 <code>niri validate</code> / <code>umbriel config validate</code> / <code>Hyprland --verify-config</code> 校验，不通过即自动还原；支持配置档与一键快照备份
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" valign="top">
-      <h3>🔍 全局启动器、截图 OCR、Grok Bot 与全能工具集</h3>
-      · <strong>全局启动器 <code>archipel launch</code></strong>：单输入框搜应用、窗口、文件、设置页与系统动作，中文支持全拼与首字母；内置计算器、单位换算、Emoji 与剪贴板历史（前缀 <code>&gt; . ; @ = : / ? $</code> 精准过滤）<br />
-      · <strong>截图与 OCR 翻译 <code>archipel-screenshot</code></strong>：选区 / 点窗口标注（箭头、框线、序号、马赛克），本机 Tesseract 中英 OCR，可选 AI 译文直接覆盖原文<br />
-      · <strong>Grok Bot 深度集成</strong>：30fps 动态眼神小队、岛内展开聊天发消息、适配 Grok Bot 1.15+ 加密存储与 <code>--opened-at-login</code> 后台无窗桥接自愈<br />
-      · <strong>更多内置</strong>：带系统音频录屏（自动切换 PipeWire / Portal）、缩放程序坞、0%–100% 平滑亮度与 OSD、夜间护眼、Polkit 权限弹窗、自定义桌面小组件
-    </td>
-  </tr>
+<tr>
+<td width="50%"><img src="docs/assets/launcher.webp" alt="启动器：输入拼音 jietu 就找到截图" width="100%" /></td>
+<td width="50%"><img src="docs/assets/say.webp" alt="一句话：桌面变成一段可以点的文字" width="100%" /></td>
+</tr>
+<tr>
+<td valign="top">
+
+**启动器** · `archipel launch`
+
+应用、窗口、文件、书签、设置、剪贴板、计算、表情，一个框全搜。支持全拼和首字母，也能直接输网址。
+
+</td>
+<td valign="top">
+
+**一句话** · `archipel say`
+
+整个桌面变成一段话，彩色的词都能点、能滚、能拖。也可以接着写：“把音乐关了，九点叫我”。
+
+</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/switcher.webp" alt="窗口切换器，显示实时画面" width="100%" /></td>
+<td width="50%"><img src="docs/assets/settings.webp" alt="桌面设置：主题与风格" width="100%" /></td>
+</tr>
+<tr>
+<td valign="top">
+
+**窗口切换** · <kbd>Mod</kbd>+<kbd>Tab</kbd>
+
+每个窗口都是实时画面，按最近用过的顺序排。有面板、长条、立体翻页三种样子。
+
+</td>
+<td valign="top">
+
+**桌面设置** · `archipel settings`
+
+外观、顶栏、窗口、快捷键、网络、显示、电源都在一处，直接打字就能搜。窗口规则和快捷键也能点着改。
+
+</td>
+</tr>
 </table>
 
----
+另外还有：截图标注与本机 OCR、翻译后盖回原文、带声录屏、取色、程序坞、音量和亮度提示、夜间模式、防休眠、动态壁纸、一键全部浮动、指纹解锁，以及管理员密码弹窗。指纹需要装好 `fprintd`。
 
-## 🌐 多合成器适配（niri · Umbriel · Hyprland）
+## 真正实时的玻璃
 
-Archipel 通过统一的会话抽象层（[desk.py](islands/kit/desk.py)）自动识别当前 Wayland 合成器，无需手动切换，同一套个人配置与灵动岛体验跨合成器无缝衔接：
+普通外壳的毛玻璃要先截下背后的画面再画，所以总会慢几帧。archipel 给 niri 准备了一组**可选**补丁，让合成器自己在同一帧里画玻璃：
 
-| 合成器 | 接入方式 | 配置写入与校验 | 特色支持 |
-| :--- | :--- | :--- | :--- |
-| **niri**（26.04+） | 原生 IPC / LayerShell | `niri/archipel.kdl` · `niri validate` | 可选同帧玻璃（`archipel-glass-v1`）与窗口软体物理补丁 |
-| **Umbriel**（1.1+） | [umbriel/bridge.py](umbriel/bridge.py) 透明 IPC 桥接 | `umbriel/archipel.toml` + `archipel-look.toml` · `umbriel config validate` | 原生模糊规则、`with-niri` 工具兼容、独立外观/输入/显示器设置页 |
-| **Hyprland**（0.57+ Lua & `<0.57` `.conf`） | [hyprland/bridge.py](hyprland/bridge.py) 双向 IPC 与 `EventStream` 桥接 | `hyprland/archipel.lua` + `archipel-look.lua` · `Hyprland --verify-config` | 原生 0.57+ Lua 配置与 `hl.dsp.*` 分发（含 `scrolling` 滚动布局）、`LIVEWIN_HEX` 实时窗口缩略图、全局浮动与 `Mod+Tab` 切换器、自动回退旧版 `.conf` |
-
----
-
-## 💎 同帧原生玻璃与软体物理（niri 可选）
-
-普通层外壳自己绘制毛玻璃时，总会比背后画面滞后 1～3 帧。`niri/glass/` 提供了一组直接面向 `niri` 合成器的可选补丁：
-
-- **`niri.patch` + `fuse.patch`**：由 `niri` 合成器在同一帧直接计算背景折射与高斯模糊，**零延迟、静止零重绘省电**，并且让靠近的多个玻璃表面自然**液态融合**（自定义 Wayland 协议 `archipel-glass-v1`）。
-- **`physics.patch`**：给窗口注入细腻的弹簧物理手感——拖拽如软布轻摆、窗口间轻柔碰撞、新窗打开时微微鼓起，强度可在「桌面设置 → 窗口 → 动画与手感」中随时微调或关闭。
-
-使用 `paru` 构建 `niri-git` 时，两条命令即可自动挂钩后续每次更新：
+| 补丁 | 带来什么 |
+| :-- | :-- |
+| `niri.patch` | 折射和模糊与背后的画面同帧，不拖影 |
+| `fuse.patch` | 靠近的玻璃像水滴一样融在一起 |
+| `physics.patch` | 窗口有了重量：拖动时轻摆，相碰时回弹，强弱可调 |
+| `minimize.patch` | niri 原生的最小化，带收起动画 |
 
 ```bash
-archipel glass on          # 开启自动打补丁（archipel glass off 可随时恢复原版）
-paru -S niri-git --rebuild
+archipel glass on
 ```
 
-> 补丁具备三级安全降级：若上游 `niri` 更新导致冲突，会优先跳过物理补丁；若仍无法应用则自动回退编译原版 `niri`，灵动岛平滑降级为自带渲染，绝不耽误升级。
-
----
-
-## 🗺️ 架构一览
-
-```mermaid
-flowchart LR
-    Comp["Wayland 合成器<br/>niri · Umbriel · Hyprland"]
-    Bridge["统一会话与 IPC 桥接<br/>desk.py · umbriel/bridge.py · hyprland/bridge.py"]
-    Bar["bar.py 顶栏 & 后台守护<br/>(tray · weather · wallpaper · idle · nightlight)"]
-    Islands["灵动岛集群 islands/*<br/>(clock · media · ruler · agenda · launcher · say · zihui · switch · dock · osd)"]
-    Grok["Grok Bot 桥接<br/>(bridge.mjs · CDP Pipe · 1.15+ 隐藏渲染自愈)"]
-    Notif["notifd 通知中心 & 物理引擎<br/>(gfx.py · springs · livewin · lens)"]
-    Lock["锁屏 bin/archipel-lock<br/>(字绘 ext-session-lock / hyprlock · swaylock 兜底)"]
-    Settings["桌面设置中心 settings-app<br/>(32 页 · 统一色盘 · niri / umb / hypr 校验回滚)"]
-
-    Comp <-->|"IPC / EventStream / LayerShell"| Bridge
-    Bridge <--> Bar
-    Bridge <--> Islands
-    Comp <-->|"Session Lock"| Lock
-    Bar <--> Islands
-    Bar <--> Notif
-    Bar <--> Grok
-    Settings -->|"settings.json / config.toml / KDL·TOML·Lua"| Bar
-    Settings --> Lock
+```bash
+paru -S --rebuild niri-git
 ```
 
----
+之后每次用 `paru` 更新 `niri-git` 都会自动带上。如果哪个补丁和新版本对不上，就跳过它；都不行就编译原版 niri，不会耽误你更新。**不打补丁也能用**，只是玻璃由岛自己来画。
 
-## 🚀 快速安装
+## 安装
 
-**环境要求**：Arch Linux 系发行版 · `niri` 26.04+ / `Umbriel` 1.1+ / `Hyprland` · Python 3.12+ · GTK 4 · `gtk4-layer-shell`
+需要 Arch 系发行版、Python 3.12+、GTK 4、`gtk4-layer-shell`，以及下面任意一个合成器。
 
 ```bash
 git clone https://github.com/pyrider3/archipel.git && cd archipel
-
-./install.sh --check                    # 检查依赖，如有缺失会直接给出安装命令
-./install.sh --niri --start             # 安装到家目录、接入 niri 配置并立即启动
-./install.sh --umbriel --start          # 安装并接入 Umbriel (~/.config/umbriel/config.toml)
-./install.sh --hyprland --start         # 安装并接入 Hyprland (~/.config/hypr/hyprland.lua 或 .conf)
-./install.sh --niri --import --start    # 接入 niri，并自动迁移 Noctalia 或旧版本配置
 ```
 
-- 全程仅安装到 `~/.local/share/archipel` 与 `~/.local/bin`，**无需 `sudo` 权限**；接入合成器配置前都会先保留备份并通过官方配置校验。
-- 快捷键不会强行覆写你的现有键位，可按当前合成器参考模板按需复制（或在「设置 → 快捷键」里直接录制）：
-  - `niri`：[niri/archipel-binds.kdl](niri/archipel-binds.kdl)
-  - `Umbriel`：[umbriel/archipel-binds.toml](umbriel/archipel-binds.toml)
-  - `Hyprland`：[hyprland/archipel-binds.lua](hyprland/archipel-binds.lua)（旧版 `.conf` 见 [hyprland/archipel-binds.conf](hyprland/archipel-binds.conf)）
+```bash
+./install.sh --check
+```
 
----
+`--check` 只检查，不改任何东西；缺什么会直接给出安装命令。然后按你的合成器选一条：
 
-## ⌨️ 命令速查
+| 合成器 | 安装并启动 |
+| :-- | :-- |
+| niri 26.04+ | `./install.sh --niri --start` |
+| Umbriel 1.1+ | `./install.sh --umbriel --start` |
+| Hyprland | `./install.sh --hyprland --start` |
 
-| 命令 | 作用 |
-| :--- | :--- |
-| `archipel on \| off \| toggle` | 启动 / 停止整套桌面服务 / 临时显示或隐藏顶栏 |
-| `archipel restart [all]` | 仅重启顶栏（灵动岛不中断）；加 `all` 全部重启 |
-| `archipel bar fused \| capsules \| words \| stickers` | 实时切换四种顶栏风格 |
-| `archipel frame on \| off` | 切换「光边画框」无顶栏布局 |
-| `archipel float [on \| off \| restore]` | 一键切换全局窗口浮动（自动搭配程序坞）或恢复平铺 |
-| `archipel settings [page]` | 打开桌面设置中心（可直达如 `clock`、`glass`、`lock` 页面） |
-| `archipel launch [文本]` | 打开全局启动器；带前缀 `> . ; @ = : / ? $` 分类筛选 |
-| `archipel say [一句话]` | 打开「一句话」交互屏或直接下达指令 |
-| `archipel zihui` | 打开 / 收起 25,000 字 GPU 字绘屏保 |
-| `archipel arrange` / `add\|remove <组件>` | 在顶栏直接拖动排布，或增删组件（如 `power`、`awake`、`pick`、`shot`） |
-| `archipel dock on \| off \| pin \| unpin` | 控制底部缩放程序坞与固定应用 |
-| `archipel-lock` | 立即锁屏（字绘原生锁屏或 `hyprlock`，崩溃自动回退 `swaylock`） |
-| `archipel-screenshot [screen]` | 区域 / 窗口截图、标注、本机 OCR 与覆盖翻译 |
-| `archipel record` / `archipel pick` / `archipel awake` | 带声录屏 / 屏幕取色 / 防休眠开关 |
-| `archipel glass on \| off` | 开启或关闭 `niri-git` 同帧玻璃与物理补丁钩子 |
-
----
-
-## 🛠️ 进阶定制与参考
+从 Noctalia 搬过来？再加上 `--import`，会带上原来的设置。
 
 <details>
-<summary><b>🧩 自定义顶栏小组件与交互菜单（零代码 TOML 或 Python 绘图）</b></summary>
+<summary><b>三个合成器有什么不同</b></summary>
+<br />
 
-可在 **桌面设置 → 顶栏 → 自己做一个** 从模板创建，或直接编辑 `~/.config/archipel/config.toml`：
+| | niri | Umbriel | Hyprland |
+| :-- | :-: | :-: | :-: |
+| 顶栏、岛、通知、启动器、锁屏 | ✓ | ✓ | ✓ |
+| 实时窗口切换、全部浮动 | ✓ | ✓ | ✓ |
+| 图形设置写入合成器配置，先校验再生效 | ✓ | ✓ | ✓ |
+| 同帧玻璃、窗口物理、原生最小化 | 需补丁 | – | – |
+
+niri 是主力环境，测得最多。Umbriel 和 Hyprland 通过 [umbriel/bridge.py](umbriel/bridge.py) 与 [hyprland/bridge.py](hyprland/bridge.py) 接入；Hyprland 0.57+ 的 Lua 配置和旧版 `.conf` 都支持。
+
+</details>
+
+<details>
+<summary><b>卸载</b></summary>
+<br />
+
+```bash
+~/.local/share/archipel/uninstall.sh
+```
+
+会保留你的设置和数据。加上 `--purge` 则一并删除，删之前会再问一次。
+
+</details>
+
+## 快捷键与命令
+
+安装时不会改你的键位。模板在这里，挑喜欢的抄进自己的配置：[niri](niri/archipel-binds.kdl) · [Umbriel](umbriel/archipel-binds.toml) · [Hyprland](hyprland/archipel-binds.lua)
+
+> [!IMPORTANT]
+> niri 模板里的 `minimize-window` 和 `unminimize-window` 需要上面的补丁。用原版 niri 请去掉这几行，否则配置通不过校验。
+
+| 命令 | 作用 |
+| :-- | :-- |
+| `archipel on` / `off` | 启动或停掉整套桌面，下次登录也照此 |
+| `archipel toggle` | 显示或隐藏顶栏 |
+| `archipel restart [all]` | 重启顶栏；加 `all` 重启全部 |
+| `archipel launch [文字]` | 启动器 |
+| `archipel say [一句话]` | 一句话 |
+| `archipel control` | 速控中心 |
+| `archipel settings [页面]` | 桌面设置 |
+| `archipel-screenshot` | 截图、标注、OCR、翻译 |
+| `archipel-lock` | 锁屏 |
+
+<details>
+<summary><b>全部命令</b></summary>
+<br />
+
+| 命令 | 作用 |
+| :-- | :-- |
+| `archipel status` | 栏上有什么，哪些服务在跑 |
+| `archipel bar capsules\|words\|stickers\|fused` | 换顶栏 |
+| `archipel frame on\|off` | 画框布局 |
+| `archipel zihui` | 字绘，再来一次收起 |
+| `archipel arrange` | 在栏上直接拖着排组件 |
+| `archipel add 名字` / `remove 名字` | 加上或拿掉一个组件 |
+| `archipel menu 名字` | 打开电源菜单，或你自己的菜单 |
+| `archipel float [on\|off]` | 所有窗口浮动，或重新平铺 |
+| `archipel dock on\|off` | 程序坞 |
+| `archipel dock pin\|unpin 名字.desktop` | 固定或取消固定程序 |
+| `archipel record` | 开始录屏，再来一次停止并保存 |
+| `archipel pick` | 取屏幕上的颜色并复制 |
+| `archipel awake [on\|off]` | 防休眠 |
+| `archipel glass [on\|off]` | niri 补丁开关；不带参数看现状 |
+| `archipel-brightness up\|down` | 调亮度 |
+
+启动器的前缀：`>` 应用　`.` 文件　`;` 剪贴板　`@` 窗口　`!` 书签　`=` 计算　`:` 表情　`/` 操作　`?` 搜网页　`$` 命令
+
+</details>
+
+## 做成你自己的
+
+大多数东西在设置里点着改就行。想写配置的话，编辑 `~/.config/archipel/config.toml`，保存后一秒内生效；写错了会沿用上一次的，顶栏不会消失。
+
+**几行字就是一个新组件：**
 
 ```toml
 [custom.gpu]
 title = "显卡温度"
-icon = "🌡"                       # 支持 Emoji、文字、图片路径或系统图标名
+icon = "🌡"
 command = "nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader"
-every = 5                         # 刷新间隔（秒）
-click = "kitty nvtop"             # 同时支持 right / middle / up / down
+every = 5                # 每 5 秒
+click = "kitty nvtop"    # 还有 right、middle、up、down
+```
 
+```bash
+archipel add gpu
+```
+
+<details>
+<summary><b>用脚本控制颜色和进度，或做一个菜单</b></summary>
+<br />
+
+脚本输出一行文字就显示文字；输出 JSON 还能控制更多：
+
+```json
+{"text": "42%", "icon": "🔥", "color": "#ff8800", "tooltip": "显卡负载", "progress": 0.42, "hidden": false}
+```
+
+点开是菜单的组件：
+
+```toml
 [custom.tools]
 icon = "📚"
 click = "menu:tools"
+
 [[custom.tools.menu]]
 icon = "🌐"
 text = "浏览器"
 run = "xdg-open https://example.org"
+
 [[custom.tools.menu]]
-text = "清空下载"
-run = "rm -rf ~/Downloads/*"
-confirm = true                    # 危险动作二次点击确认
+text = "重启顶栏"
+run = "archipel restart"
+confirm = true           # 要再点一次才执行
 ```
 
-脚本输出单行纯文本即直接展示；输出 JSON 可驱动图标、颜色、进度条与自动显隐：
-```json
-{"text": "42%", "icon": "🔥", "color": "#ff8800", "tooltip": "GPU 负载", "progress": 0.42, "hidden": false}
-```
-文字变更自动平滑滚动，宽度与进度自动弹簧过渡。若想完全自由绘制图形，只需在 `bar/components/` 中新建 `<name>.py` 继承 `Component` 并导出 `COMPONENT`（可参考 [battery.py](bar/components/battery.py)）。
+想完全自己画：在 `bar/components/` 里新建一个 Python 文件，继承 `Component` 并导出 `COMPONENT`。[battery.py](bar/components/battery.py) 是个不错的起点。
 
 </details>
 
 <details>
-<summary><b>📂 目录与配置文件说明</b></summary>
+<summary><b>每块屏幕各用各的</b></summary>
+<br />
 
-| 路径 | 用途 |
-| :--- | :--- |
-| `~/.local/share/archipel` | 程序安装目录（升级会整体覆盖，请勿在此放个人文件） |
-| `~/.config/archipel/config.toml` | 手写配置，优先级最高 |
-| `~/.config/archipel/settings.json` | 桌面设置中心持久化配置 |
-| `~/.config/archipel/launcher-files.json` | 启动器文件索引规则（`roots`、`exclude_dir_names`、`exclude_paths`） |
-| `~/.config/hypr/archipel*.lua` | Hyprland 规则、设置覆写、全局浮动与窗口切换器动态文件（不改动手写主配置） |
-| `~/.config/umbriel/archipel*.toml` | Umbriel 规则、设置覆写与截图临时规则 |
-| `~/.config/notion-now` | 日程同步地址与令牌（未配置则跳过同步） |
-| `~/.local/state/archipel` | 运行状态、缓存、配置备份、启动器索引与剪贴板历史（仅当前用户可读） |
-
-> 提示：「桌面设置」默认以屏幕居中浮层打开，在 **外观 → 整体风格** 中开启「作为普通窗口打开」即可像常规应用一样融入工作区平铺。
-
-</details>
-
-<details>
-<summary><b>🔤 截图本机 OCR 与 AI 翻译配置</b></summary>
-
-- **本机 OCR**：安装 `tesseract`、`tesseract-data-eng` 与 `tesseract-data-chi_sim`（或将 `.traineddata` 放到 `~/.local/share/archipel-tessdata`），识别全程离线完成。
-- **覆盖翻译 / 一句话 AI**：在 **桌面设置 → 弹出与工具 → AI** 中填入 DeepSeek 或任意兼容 OpenAI 格式的接口与密钥（密钥保存在 `~/.config/archipel/translate-key`）。只有当你主动点击「翻译」或由 AI 处理一句话时，才会发送对应的文本片段。
-
-</details>
-
-<details>
-<summary><b>🧹 卸载与已知限制</b></summary>
-
-**卸载：**
-```bash
-~/.local/share/archipel/uninstall.sh           # 卸载程序并清理合成器接入项，保留个人配置
-~/.local/share/archipel/uninstall.sh --purge   # 彻底卸载并清空配置
+```toml
+[output."HDMI-A-1"]
+end = ["bell", "status"]
+wallpaper = "~/Pictures/wall.jpg"
 ```
 
-**已知限制：**
-- 主力测试环境为 16 寸高分缩放中文界面，多外接屏已支持独立配置与锁屏多屏同步，极端异形屏组合仍在持续完善。
-- 除连体玻璃（`fused`）外，灵动岛默认对录屏与屏幕共享隐藏（通过 `archipel-hide.kdl` / `archipel-shot.toml` / `archipel-shot.lua` 自动切换），自带截图工具可见。
-- 日程岛需配合外部日程源；Grok Bot 组件需本机安装 Grok Bot 应用。
-- `settings-app/root_helper.sh` 仅在修改电池充电上限与合盖行为时，经 Polkit 管理员密码确认后执行。
+更多例子见 [config.example.toml](config.example.toml)。
 
 </details>
 
----
+<details>
+<summary><b>文件都放在哪</b></summary>
+<br />
 
-## 📜 致谢与许可
+| 位置 | 内容 |
+| :-- | :-- |
+| `~/.local/share/archipel` | 程序。升级时整个替换，别把自己的东西放这里 |
+| `~/.config/archipel/config.toml` | 手写的设置，优先级最高 |
+| `~/.config/archipel/settings.json` | 在设置里点出来的 |
+| `~/.local/state/archipel` | 状态、备份和剪贴板历史 |
 
-- 主体代码采用 **MIT License**，详见 [LICENSE](LICENSE)。
-- `bar/grok` 改写自 Hector Marquez 的 `omarchy-grok-bot`（MIT，许可证见 [bar/grok/LICENSE](bar/grok/LICENSE)）；顶栏胶囊传输沿用 Noctalia 插件接口。
-- `niri/glass/*.patch` 修改自 `niri` 源码，遵循上游 **GPL-3.0-or-later** 协议。
+</details>
+
+## 它是怎么搭起来的
+
+```mermaid
+flowchart LR
+    C["niri · Umbriel · Hyprland"] <-->|"同一套 IPC"| B["顶栏与后台服务<br/>bar/"]
+    B <--> I["各个岛<br/>islands/"]
+    B <--> N["通知与绘图<br/>notifd/"]
+    S["桌面设置<br/>settings-app/"] -->|"校验后写入"| C
+    S --> B
+    P["补丁 niri/glass/"] -.->|"可选"| C
+```
+
+Python 写成，用 GTK 4、Cairo 和 OpenGL 画。所有动画都是弹簧，随时能被打断、接着走。Umbriel 和 Hyprland 由一座桥翻译成 niri 的说法，所以上层只有一份代码。
+
+## 隐私
+
+- 识字在本机完成。只有你点了**翻译**，或让 AI 处理**一句话**时，相应的文字才会发给你选的服务。
+- 天气来自 [Open‑Meteo](https://open-meteo.com)，只用到所在城市的大致坐标；不想要可以关掉。
+- 默认会把多数面板藏在录屏和屏幕共享之外，archipel 自己的截图仍能拍到。
+
+## 已知的限制
+
+- 界面只有中文。
+- 主要在一块高分屏的笔记本上开发，多屏能用，但测得少。
+- 日程需要接外部日程源；顶栏上的 Grok 小伙伴需要装 Grok Bot。
+- 安装脚本只给出 Arch 的包名，别的发行版要自己对应。
+
+遇到问题请[提 issue](https://github.com/pyrider3/archipel/issues)，附上 `archipel status` 的输出会快很多。
+
+## 致谢与许可
+
+[MIT](LICENSE)。有两处例外：
+
+- `niri/glass/*.patch` 改自 [niri](https://github.com/niri-wm/niri)，按上游的 GPL‑3.0‑or‑later 授权。
+- `bar/grok` 改写自 Hector Marquez 的 `omarchy-grok-bot`，MIT，见 [bar/grok/LICENSE](bar/grok/LICENSE)。
+
+感谢 niri，没有它就没有这片群岛。
