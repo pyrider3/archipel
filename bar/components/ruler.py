@@ -3,7 +3,7 @@ import time
 
 from gi.repository import Gsk
 
-from components.base import CanvasComponent, spawn, spawn_once, write_json
+from components.base import CanvasComponent, spawn, spawn_once, toggle_control, write_json
 from live import vol
 from draw import rect
 from settings import HERE, HOME, STATE, read_json
@@ -114,7 +114,7 @@ class Ruler(CanvasComponent):
 
     def click(self, button, x, y):
         if button == 3:
-            spawn(['python3', HERE.parent / 'settings-app/ds_app.py'])
+            toggle_control(self.bar.output)
         elif button == 1:
             if self.input['theme'] in SINGLE:
                 window = self.input['show_windows'] or self.input['theme'] == 'merged'

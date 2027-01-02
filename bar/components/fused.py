@@ -12,7 +12,7 @@ import grok_faces as G
 import spectrum
 import stickers as K
 from components.agenda import Agenda
-from components.base import Component, command_file, ensure_island, spawn_once
+from components.base import Component, command_file, ensure_island, spawn_once, toggle_control
 from components.battery import Battery
 from components.bell import Bell
 from components.clock import Clock
@@ -541,6 +541,10 @@ class Pile(Solid, Programs):
         if button == 1:
             self.deck.shut_off = False
             self.deck.soon(0)
+        elif button == 3:
+            self.deck.never()
+            self.deck.close(stay=True)
+            toggle_control(self.bar.output)
         else:
             super().click(button, x, y)
 
@@ -1108,6 +1112,8 @@ class Squad(Solid, Plain, Component):
     def changed(self):
         super().changed()
         self._cache_opts()
+        self._body_pics.clear()
+        self._eye_pics.clear()
         self._badge_pics.clear()
         self.known, self._file_stamp, self.next_look = None, None, 0.0
 

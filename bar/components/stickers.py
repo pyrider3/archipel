@@ -18,7 +18,7 @@ import grok_faces as G
 import spectrum
 import stickers as K
 from components.agenda import Agenda
-from components.base import CanvasComponent, Component, command_file, ensure_island, spawn, spawn_once
+from components.base import CanvasComponent, Component, command_file, ensure_island, spawn, spawn_once, toggle_control
 from components.battery import Battery
 from components.bell import Bell
 from components.clock import Clock
@@ -700,7 +700,7 @@ class Programs(Sticky, Ruler):
     def click(self, button, x, y):
         part = self.part(x)
         if button == 3:
-            spawn(['python3', HERE.parent / 'settings-app/ds_app.py'])
+            toggle_control(self.bar.output)
         elif button == 1 and part and part.startswith('app:'):
             row = next((r for r in self.rows if r[0] == part[4:]), None)
             if row:
@@ -726,7 +726,7 @@ class Programs(Sticky, Ruler):
         if self.over and self.over.startswith('app:'):
             row = next((r for r in self.rows if r[0] == self.over[4:]), None)
             return self.news.title(row[0]) + (' · %d 个窗口，再点换下一个' % len(row[1]) if len(row[1]) > 1 else '') if row else ''
-        return '点名字看全部窗口 · 滚轮切工作区 · 横向滚轮切窗口 · 右键设置'
+        return '点名字看全部窗口 · 滚轮切工作区 · 横向滚轮切窗口 · 右键速控中心'
 
 
 class Letters(Sticky, Tray):

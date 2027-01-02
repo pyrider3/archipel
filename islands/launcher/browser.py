@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import tempfile
@@ -181,20 +182,70 @@ def parse_bang(raw):
     return name, full, query
 
 
+def _strip_field_codes(argv):
+    """Strip freedesktop Exec field codes (%u, %U, %f, %F, %i, %c, %k, ...) while keeping real args."""
+    out = []
+    for tok in argv:
+        if re.fullmatch(r'%[a-zA-Z]', tok):
+            continue
+        cleaned = re.sub(r'(?<!%)%[uUfFdDnNickvm]', '', tok).replace('%%', '%')
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
+def _private_flag_from_desktop(info):
+    """Inspect .desktop actions (e.g. new-private-window / new-incognito-window) for an explicit private flag."""
+    if not hasattr(info, 'get_filename'):
+        return None
+    fn = info.get_filename()
+    if not fn or not os.path.isfile(fn):
+        return None
+    try:
+        text = Path(fn).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+    in_priv = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith('['):
+            low = line.lower()
+            in_priv = low.startswith('[desktop action') and any(k in low for k in ('private', 'incognito', 'inprivate'))
+        elif in_priv and line.startswith('Exec='):
+            for tok in shlex.split(line[5:]):
+                if tok in ('--incognito', '--private-window', '-private-window', '--inprivate', '--private', '--incognito-mode', '--private-browsing'):
+                    return tok
+    return None
+
+
 def incognito_argv(url):
-    """Command list to open `url` in the default browser's incognito / private window."""
-    exe = ''
+    """Command list to open `url` in the actual default browser's incognito / private window (including wrappers)."""
+    argv, hay_parts, desktop_flag = [], [], None
     try:
         info = Gio.AppInfo.get_default_for_uri_scheme('https')
         if info is not None:
-            exe = info.get_executable() or ''
+            cmd = info.get_commandline() or ''
+            if cmd:
+                argv = _strip_field_codes(shlex.split(cmd))
+            elif info.get_executable():
+                argv = [info.get_executable()]
+            hay_parts = [*argv, info.get_id() or '', info.get_name() or '']
+            desktop_flag = _private_flag_from_desktop(info)
     except Exception:
         pass
-    base = os.path.basename(exe).lower()
-    if any(k in base for k in ('chrome', 'chromium', 'brave', 'vivaldi', 'edge', 'opera')):
-        return [exe, '--incognito', url]
-    if any(k in base for k in ('firefox', 'zen', 'librewolf', 'waterfox', 'floorp')):
-        return [exe, '--private-window', url]
+    if argv:
+        hay = ' '.join(hay_parts).lower()
+        if desktop_flag:
+            flag = desktop_flag
+        elif any(k in hay for k in ('firefox', 'zen', 'librewolf', 'waterfox', 'floorp', 'tor-browser', 'mullvad')):
+            flag = '--private-window'
+        elif 'epiphany' in hay:
+            flag = '--incognito-mode'
+        elif 'falkon' in hay:
+            flag = '--private-browsing'
+        else:
+            flag = '--incognito'
+        return [*argv, flag, url]
     for cand, flag in (('google-chrome-stable', '--incognito'), ('google-chrome', '--incognito'),
                        ('chromium', '--incognito'), ('zen-browser', '--private-window'),
                        ('firefox', '--private-window')):
@@ -264,6 +315,7 @@ class BrowserIndex:
     def _discover_files(self, include_history=False):
         home = Path.home()
         chromium_roots = (
+            ('IRIS', home / '.config/wonderful-chromium'),
             ('Chrome', home / '.config/google-chrome'),
             ('Chromium', home / '.config/chromium'),
             ('Brave', home / '.config/BraveSoftware/Brave-Browser'),

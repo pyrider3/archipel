@@ -17,7 +17,7 @@ _HOST_ARGV = ('python3', str(PLUGINS / 'host.py'))
 _GL_HOST_ARGV = ('python3', str(PLUGINS / 'gl_host.py'))
 _HOSTED_ISLANDS = frozenset({
     'clock_island.py', 'notion_island.py', 'media_island.py',
-    'tray_island.py', 'status_island.py', 'grok_island.py', 'notifd.py',
+    'tray_island.py', 'status_island.py', 'grok_island.py', 'notifd.py', 'control_island.py',
 })
 _children = []
 _spawned = {}                 # argv -> monotonic time of the last start, shared by all monitors
@@ -59,6 +59,45 @@ def ensure_island(bar_host, script_path, gap=6):
         ensure_host('host')
         return
     spawn_once(['python3', p], gap)
+
+
+def toggle_control(output=None):
+    """Toggle the Archipel Control Center (速控中心) asynchronously without blocking the bar."""
+    import socket
+    import threading
+    run = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid())) / 'archipel'
+    payload = (json.dumps(dict(toggle=True, output=output or ''), ensure_ascii=False) + '\n').encode()
+
+    def work():
+        try:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(0.4)
+                s.connect(str(run / 'control.sock'))
+                s.sendall(payload)
+            return
+        except OSError:
+            pass
+        # Try asking host.py to ensure the control slot, else fall back to standalone
+        try:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(0.6)
+                s.connect(str(run / 'host.sock'))
+                s.sendall(b'{"cmd":"ensure","name":"control"}\n')
+                s.makefile().readline()
+        except OSError:
+            spawn_once(['python3', PLUGINS / 'control/control_island.py'], 4)
+        for _ in range(25):
+            time.sleep(0.05)
+            try:
+                with socket.socket(socket.AF_UNIX) as s:
+                    s.settimeout(0.4)
+                    s.connect(str(run / 'control.sock'))
+                    s.sendall(payload)
+                return
+            except OSError:
+                pass
+
+    threading.Thread(target=work, daemon=True).start()
 
 
 def spawn(argv):

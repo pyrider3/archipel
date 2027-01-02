@@ -728,6 +728,9 @@ class Sheets:
         drag.connect('drag-update', self.carried)
         drag.connect('drag-end', self.dropped)
         self.field.add_controller(drag)
+        rclick = Gtk.GestureClick(button=3)
+        rclick.connect('pressed', self.right_clicked)
+        self.field.add_controller(rclick)
         wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
         wheel.connect('scroll', self.scrolled)
         self.field.add_controller(wheel)
@@ -980,6 +983,11 @@ class Sheets:
             d.close(stay=False)
         else:
             d.close(stay=True)
+
+    def right_clicked(self, _gesture, _n, _x, _y):
+        from components.base import toggle_control
+        self.deck.close(stay=True)
+        toggle_control(self.deck.bar.output)
 
     def scrolled(self, controller, dx, dy):
         smooth = controller.get_unit() == Gdk.ScrollUnit.SURFACE

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""archipel on|off|toggle|restart|status|settings|launch|say|zihui|arrange|add|menu|awake|pick|record|float|dock|bar|frame|glass
+"""archipel on|off|toggle|restart|status|settings|launch|control|say|zihui|arrange|add|menu|awake|pick|record|float|dock|bar|frame|glass
 
 on        start the desktop's bar, islands and services, now and after every login
 off       stop all of it, also for the next login
@@ -8,6 +8,7 @@ restart   restart the bar; the islands keep running (restart all: everything)
 status    what is on the bar and which services are active
 settings  open the settings app; settings PAGE at one page, such as parts, glass or clock
 launch    open or close the launcher; launch TEXT opens it with that text
+control   open or close the quick Control Center (also right-click center of top bar)
 say       the desktop as a few sentences, which can be gone on with: say TEXT writes that there
 zihui     字绘: what is on the screen breaks into letters, and they gather into a picture made of your day (again: back)
 arrange   move the bar's components about with the mouse (again, or "arrange off": done)
@@ -209,6 +210,10 @@ def main():
         import kit
         text = ' '.join(sys.argv[2:])
         return 0 if kit.tell('launcher', dict(open=text) if text else dict(toggle=True), ROOT / 'islands/launcher/launcher_island.py') else 1
+    if sys.argv[1:2] == ['control']:
+        sys.path.insert(0, str(ROOT / 'islands/kit'))
+        import kit
+        return 0 if kit.tell('control', dict(toggle=True), ROOT / 'islands/control/control_island.py') else 1
     if sys.argv[1:2] == ['zihui']:
         sys.path.insert(0, str(ROOT / 'islands/kit'))
         import kit

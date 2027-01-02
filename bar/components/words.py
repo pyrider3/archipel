@@ -10,7 +10,7 @@ import time
 from gi.repository import Gsk, Gtk, Pango
 
 from components.agenda import Agenda
-from components.base import CanvasComponent, command_file, ensure_island, spawn, spawn_once
+from components.base import CanvasComponent, command_file, ensure_island, spawn, spawn_once, toggle_control
 from components.battery import Battery
 from components.bell import Bell
 from components.clock import Clock
@@ -495,7 +495,7 @@ class Here(Wordy, Ruler):
     def click(self, button, x, y):
         part = self.part(x)
         if button == 3:
-            spawn(['python3', HERE.parent / 'settings-app/ds_app.py'])
+            toggle_control(self.bar.output)
         elif button == 1 and part and part.startswith('dot:'):
             self.news.act(FocusWorkspace=dict(reference=dict(Id=int(part[4:]))))
         elif button == 1:
@@ -510,7 +510,7 @@ class Here(Wordy, Ruler):
         if self.over and self.over.startswith('dot:'):
             row = next((r for r in self.news.on_output(self.bar.output) if str(r[0]) == self.over[4:]), None)
             return '切到这个工作区' + ('：%s%s' % (row[2], ' 等 %d 个窗口' % row[3] if row[3] > 1 else '') if row and row[2] else '（空的）')
-        return '点一下看全部窗口 · 滚轮切工作区 · 横向滚轮切窗口 · 右键设置'
+        return '点一下看全部窗口 · 滚轮切工作区 · 横向滚轮切窗口 · 右键速控中心'
 
 
 class Input(Wordy, Tray):

@@ -268,6 +268,9 @@ class Host:
             ('launcher', 'islands/launcher/launcher_island.py', 'Launcher', 'launcher',
              dict(gfx_group='launcher', lock_path=kit.RUN / 'launcher.lock', proxy=True,
                   enabled_fn=lambda: bool(kit.option('launcher.enabled', True)))),
+            ('control', 'islands/control/control_island.py', 'ControlIsland', 'bar_islands',
+             dict(gfx_group='control', lock_path=kit.RUN / 'control.lock', proxy=True,
+                  extra_paths=('settings-app',))),
         ]
         for name, script, factory, part, kw in defs:
             self.slots[name] = _Slot(self, name, script, factory, part, **kw)

@@ -104,6 +104,7 @@ _PROC_PART = {
     'tray_island': 'bar_islands',
     'ruler_panel': 'bar_islands',
     'grok_island': 'bar_islands',
+    'control_island': 'bar_islands',
     'dock_island': 'dock',
     'osd_island': 'osd',
     'launcher_island': 'launcher',

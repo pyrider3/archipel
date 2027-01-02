@@ -793,14 +793,20 @@ def page_bar(app):
               Text('自定义向下滚命令', '留空使用默认向右切列',
                    lambda: B.ncfg_get(b + 'scroll_down', '') if isinstance(B.ncfg_get(b + 'scroll_down', ''), str) else '',
                    lambda v: B.ncfg_set(b + 'scroll_down', v.strip() if v.strip() else ['niri', 'msg', 'action', 'focus-column-right']),
-                   '默认：向右切列').when(lambda: not B.ncfg_get(b + 'wheel', ''))))
+                   '默认：向右切列').when(lambda: not B.ncfg_get(b + 'wheel', ''))),
+        Section('速控中心', '右键点击顶栏中间组件（或运行 archipel control）弹出；可按需精简模块'),
+        Group(Switch('壁纸速切卡片', '预览当前静态/动态壁纸，一键切上一张/随机/下一张', *C('control.show_wallpaper', True), True),
+              Switch('外观与配色', '快速切换浅色/深色、液态/纯色/Material 材质、预设配色与壁纸取色', *C('control.show_appearance', True), True),
+              Switch('系统快捷开关', '勿扰模式、护眼夜览、防息屏与顶栏形态快切', *C('control.show_toggles', True), True),
+              Switch('性能模式切换', '省电 / 平衡 / 性能三段切换（需 power-profiles-daemon）', *C('control.show_power_profile', True), True),
+              Switch('底部快捷工具行', '截屏、录屏、取色与排列顶栏', *C('control.show_tools', True), True)))
 
 
 # ------------------------------------------------------------------ the parts of the bar, one at a time
 ABOUT = dict(clock='时间；点开是日历、计时器和番茄钟', agenda='现在和接下来的日程；点开是时间轴', media='正在放的歌；点开是播放器', ruler='正在看的窗口和工作区', tray='输入法、后台应用的图标',
              bell='通知；点开是通知中心', status='蓝牙、Wi-Fi、音量、亮度；点开是控制面板', battery='电量', grok='Grok Bot 的小队', power='锁屏、睡眠、重启、关机', awake='打开后不会自动关屏和睡眠',
              pick='取屏幕上的颜色', shot='截图、标注、录屏', settings='打开这里', apps='打开启动器')
-ACTIONS = [('', '原来的'), ('none', '什么都不做'), ('archipel launch', '启动器'), ('archipel say', '一句话'), ('archipel settings', '桌面设置'), ('archipel-screenshot', '截图'),
+ACTIONS = [('', '原来的'), ('none', '什么都不做'), ('archipel control', '速控中心'), ('archipel launch', '启动器'), ('archipel say', '一句话'), ('archipel settings', '桌面设置'), ('archipel-screenshot', '截图'),
            ('archipel pick', '取色'), ('niri msg action toggle-overview', '工作区总览'), ('wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle', '静音 开/关'),
            ('archipel awake toggle', '防休眠 开/关'), ('menu:power', '电源菜单'), ('archipel-lock', '锁屏'), ('own', '自己写命令…')]
 
