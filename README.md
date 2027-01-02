@@ -339,7 +339,7 @@ wallpaper = "~/Pictures/wall.jpg"
 
 ```mermaid
 flowchart LR
-    C["niri · Umbriel · Hyprland"] <-->|"同一套 IPC"| B["顶栏与后台服务<br/>bar/"]
+    C["niri<br/>Umbriel<br/>Hyprland"] <-->|"同一套 IPC"| B["顶栏与后台服务<br/>bar/"]
     B <--> I["各个岛<br/>islands/"]
     B <--> N["通知与绘图<br/>notifd/"]
     S["桌面设置<br/>settings-app/"] -->|"校验后写入"| C
@@ -347,7 +347,7 @@ flowchart LR
     P["补丁 niri/glass/"] -.->|"可选"| C
 ```
 
-Python 写成，用 GTK 4、Cairo 和 OpenGL 画。所有动画都是弹簧，随时能被打断、接着走。Umbriel 和 Hyprland 由一座桥翻译成 niri 的说法，所以上层只有一份代码。
+Python 写成，用 GTK 4、Cairo 和 OpenGL 画。动画大多是弹簧，随时能被打断、接着走。Umbriel 和 Hyprland 由一座桥翻译成 niri 的说法，所以上层只有一份代码。
 
 ## 隐私
 

@@ -339,7 +339,7 @@ There are more examples in [config.example.toml](config.example.toml).
 
 ```mermaid
 flowchart LR
-    C["niri · Umbriel · Hyprland"] <-->|"one IPC"| B["Bar and services<br/>bar/"]
+    C["niri<br/>Umbriel<br/>Hyprland"] <-->|"one IPC"| B["Bar and services<br/>bar/"]
     B <--> I["Islands<br/>islands/"]
     B <--> N["Notifications and drawing<br/>notifd/"]
     S["Settings<br/>settings-app/"] -->|"validated"| C
@@ -347,7 +347,7 @@ flowchart LR
     P["Patches niri/glass/"] -.->|"optional"| C
 ```
 
-Written in Python and drawn with GTK 4, Cairo and OpenGL. Every animation is a spring, so you can interrupt it at any point and it carries on from there. For Umbriel and Hyprland a bridge translates to niri's language, which keeps everything above it in one codebase.
+Written in Python and drawn with GTK 4, Cairo and OpenGL. Most animations are springs, so you can interrupt them at any point and they carry on from there. For Umbriel and Hyprland a bridge translates to niri's language, which keeps everything above it in one codebase.
 
 ## Privacy
 
